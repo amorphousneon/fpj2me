@@ -31,6 +31,8 @@ CAN BE RUN ON VANILLA FPDOOM, no need for a modified fork.
 - **UsbCast:** Companion `usbcast.jar` MIDlet and `usbcast_host.py` script for live `128×160` RGB565 screen casting over SC6531E raw bulk USB (`1782:4d00`) with dirty-rect updates.
 - **Slim release footprint:** Optional diagnostics (`draw_test`, `jzprobe`, `fp_bench`, `dump_poly`) are gated behind `Makefile` flags defaulting to `0`, keeping static `.bss` lean on 4 MB PSRAM devices.
 - Tested only on **itel i2163**. 
+- Verified hardware: itel it2163 (i2163) — Spreadtrum SC6531E, ARM926EJ-S @ 208 MHz, ARMv5TE, no FPU (soft-float via libgcc), 4 MB PSRAM, 128x160 RGB565 LCD, launched by fpmenu (running from sdboot) from a FAT32 SDHC microSD card.
+- What that means in practice: drop `fpj2me.bin` next to your Doom binaries in `/fpbin/`, drop 128x160 J2ME game jars into `games/fpj2me/` and Java games run on the phone, with a native 128x160 portrait screen, an upright D-pad, and the same LCD refresh flow vanilla fpdoom uses.
 
 ---
 
@@ -135,6 +137,10 @@ make WITH_DRAWTEST=1 WITH_JZPROBE=1 WITH_BENCH=1 WITH_DUMP_POLY=1
 - No audio playback (MMAPI / Nokia sound packages are lightweight zero-cost stubs).
 - No real networking (GCF supports `comm:usb` for UsbCast only).
 - `SkinnedMesh` and Mascot Capsule (Micro3D) are not implemented.
+
+---
+
+ALSO CHECK OUT MY FPDOOM FORK: [SakuraFPDoom](https://github.com/amorphousneon/sakurafpdoom)
 
 ---
 
