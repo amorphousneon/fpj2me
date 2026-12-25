@@ -5,6 +5,7 @@
 **A compact J2ME (CLDC 1.1 / MIDP 2.0) virtual machine for Spreadtrum SC6531E feature phones**
 
 Runs unmodified `.jar` MIDlets from an SD card on ARM926EJ-S handsets (~100 MHz, no FPU, 4 MB PSRAM, `128×160`–`240×320` LCDs) — built cleanly on top of an unmodified and vanilla [FPDoom](https://github.com/ilyakurdyukov/fpdoom) platform layer. 
+
 CAN BE RUN ON VANILLA FPDOOM, no need for a modified fork.
 
 </div>
