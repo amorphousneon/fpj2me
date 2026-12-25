@@ -1,4 +1,10 @@
-# fpj2me
+# fpj2me - BEFORE THE EXTERNAL ADDITIONS WERE MERGED 
+
+---
+
+# ⚠️ WARNING: COMPLETELY DEPRECIATED ⚠️
+
+---
 
 **A bare-metal J2ME runtime (CLDC 1.1 + MIDP 2.0) that runs real Java-ME game
 jars — as an [fpdoom](https://github.com/ilyakurdyukov/fpdoom) app on
