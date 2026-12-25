@@ -1,3 +1,4 @@
+
 <div align="center">
 
 # fpj2me
@@ -9,6 +10,11 @@ Runs unmodified `.jar` MIDlets from an SD card on ARM926EJ-S handsets (~100 MHz,
 CAN BE RUN ON VANILLA FPDOOM, no need for a modified fork.
 
 </div>
+<p align="center">
+<img width="256" height="320" alt="shot3_2x" src="https://github.com/user-attachments/assets/b8cc0264-89cb-4dc0-990b-62e34e9b5125" />
+<img width="256" height="320" alt="shot1_2x" src="https://github.com/user-attachments/assets/28ece183-4039-4e32-befd-bad88a815e84" />
+
+</p>
 
 ---
 
