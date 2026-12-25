@@ -1,0 +1,4 @@
+package javax.bluetooth;
+public class LocalDevice { LocalDevice() {} public static LocalDevice getLocalDevice() throws BluetoothStateException { throw new BluetoothStateException("Bluetooth not available"); }
+    public static boolean isPowerOn() { return false; } public String getBluetoothAddress() { return ""; } public String getFriendlyName() { return ""; } public int getDiscoverable() { return 0; } public boolean setDiscoverable(int m) throws BluetoothStateException { return false; }
+    public DeviceClass getDeviceClass() { return null; } public DiscoveryAgent getDiscoveryAgent() { return null; } public ServiceRecord getRecord(javax.microedition.io.Connection c) { return null; } public void updateRecord(ServiceRecord r) throws ServiceRegistrationException {} public static String getProperty(String k) { return null; } }

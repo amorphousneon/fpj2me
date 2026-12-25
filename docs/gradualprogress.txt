@@ -1,0 +1,2541 @@
+fpj2me — bare-metal CLDC 1.1 + MIDP 2.0 runtime for fpdoom (SC6531E)
+=====================================================================
+
+Target: itel it2163 — Spreadtrum SC6531E, ARM926EJ-S @ 208 MHz,
+ARMv5TE, no FPU (soft-float via libgcc), 4 MB PSRAM, 128x160 RGB565
+LCD, launched by sdboot/fpmenu from a FAT32 microSD card on top of
+Ilya Kurdyukov's fpdoom framework (Unlicense).
+
+STATUS: M0+M1 complete + launcher menu + USB SCREEN CAST. Full
+202-opcode CLDC interpreter, classfile parser, mark&sweep GC, native
+registry (359 methods incl. the Nokia Sound/DeviceControl set, the
+full CLDC 1.1 / Java 5 wrapper boxing, the COMPLETE CLDC 1.1
+java.lang.Math, the standard java.lang exception stub ctors and the
+Round 10 comm:usb GCF pipe + DirectGraphics.drawPixels RGB565 fast
+blit), tinfl jar reader,
+stb
+PNG->RGB565 blitter, RMS, silent media, CATCHABLE Java exceptions,
+<clinit> static initialization, cooperative Thread.start(), MIDP-2.0
+JAD property chain (sibling .jad overrides the jar manifest, RFC-822
+continuations, Gameloft IGP/URL non-null fallbacks), per-class CP
+resolution cache (hot-path getfield/putstatic/invokes resolve once),
+NATIVE 128x160 PORTRAIT LCD SCANOUT (MADCTL/CASET/RASET/RAMWR
+reprogrammed ONCE at boot from the app + STOCK-fpdoom refresh flow:
+no per-frame panel register access, the previous frame retired by
+polling the RAW LCDC end-of-capture bit before every submit —
+fpj_lcdc_wait_frame), PORTRAIT D-PAD (fpdoom's --rotate keypad bits
+cleared: physical UP = Canvas UP), real Graphics arcs
+(clipRect/drawArc/fillArc/drawRoundRect), and an
+on-phone jar picker (fp_menu.c). USB SCREEN CASTING: UsbCast.jar
+turns the phone into a live 128x160 monitor driven from Linux over the
+fpdoom raw-USB bulk pipe (round (10) below), and COLD-BOOT USB
+ENUMERATION (round (11) below): fp_usb_init() replays the OEM
+firmware's own SC6531E UDC cold init (AHB power island + LDO_USB D+
+pull-up power cycle around usb_init()) so a sdboot-booted phone shows
+up in lsusb as 1782:4d00 the moment it is plugged in. FULL-SPEED
+BULK STREAMING (round (12) below): the comm:usb fill loop is a
+tight spin — no timer-quantized sleeps while payload streams —
+so a 40,960-byte frame lands in tens of milliseconds instead of
+>5 seconds and the cast runs at the USB 1.1 ceiling (~12-20 fps)
+instead of 0.1-0.2 fps. 314/314 host checks pass (311 unit + 3
+stack boots, tests/run.sh); target files compile against the real
+fpdoom headers.
+
+2026-12-25 (18) fp_menu SCREENSHOT SUPPORT & README REVAMP.
+Added `* + #` -> `0` screenshot capture to `fp_menu` by reusing the
+existing streaming BMP encoder, added `-DNO_SYS_OVERLAY` guard, and
+rewrote README.md.
+
+HOW IT WAS FIXED:
+  1. Shared streaming BMP writer (lcdui.c, platform.h):
+     - Problem: duplicating the RGB565 -> 24-bit BGR888 encoder or
+       /fpbin/shots/ probing inside fp_menu.c bloats the binary and
+       risks drift between in-game and menu shots.
+     - Fix: extracted diag_save_next_shot(fb, pw, ph, clean_strip,
+       strip_y0, strip_h, &idx) in lcdui.c (declared in platform.h).
+       It calls plat_mkdir("/fpbin/shots"), probes shot_%04d.bmp
+       with fopen("rb") starting at *idx_io (skipping existing files
+       so nothing is ever overwritten), calls diag_save_bmp_buf() to
+       stream bottom-up padded BGR888 rows via a single
+       plat_can_alloc()-guarded row buffer (never allocates 61 KB
+       full-frame), and advances *idx_io = idx + 1 on success. Both
+       diag_take_shot() and fp_menu.c reuse it.
+  2. fp_menu overlay & zero-leak capture (fp_menu.c):
+     - Problem: drawing an overlay banner onto fp_menu_fb before
+       saving would burn the banner into the .bmp; keeping a strip
+       buffer allocated when launching a JAR leaks PSRAM into J2ME.
+     - Fix: MenuOverlay struct holds on, star_down, pound_swallow,
+       star_ms, shot_idx, shot_ok, shot_until, shot_msg[12], strip,
+       strip_w, strip_h.
+       * Toggle guard: `*` sets star_down=1 and star_ms=fp_time_ms().
+         `#` toggles only if star_down || (star_ms != 0 && elapsed <
+         600 ms); sets pound_swallow=1 so the matching `#` release is
+         dropped cleanly. (Prevents `#` alone within 600 ms of boot
+         from falsely toggling.)
+       * Clean strip capture: on redraw when ov.on, draw_menu() runs
+         first, then menu_ov_capture() allocates (plat_can_alloc
+         guarded) pw*17*2 bytes (MENU_OV_H=17) and memcpy's the bottom
+         17 clean rows before menu_ov_draw() paints the banner.
+       * Capture: key `0` while ov.on passes ov.strip to
+         diag_save_next_shot(), sets shot_msg to "BMP OK" or
+         "BMP ERR", and sets shot_until = fp_time_ms() + 2000u.
+       * Cleanup: menu_ov_free() frees ov.strip and nulls pointer on
+         toggle-off (after menu_ov_restore()), before opening Image
+         Viewer / Settings, and on every return path of fp_menu_run().
+  3. Collision & warning hygiene (Makefile, lcdui.c, main.c):
+     - Added -DNO_SYS_OVERLAY to CFLAGS in Makefile so building
+       against fpdoom/syscode.c cannot collide with a shared runner
+       overlay.
+     - Removed unused `stride` variable in lcdui.c:487 and added
+       `(void)benchkb;` under !WITH_BENCH in main.c (0 warnings in
+       fp_menu.c, lcdui.c, fp_platform.c, platform.h).
+  4. Verified: test_features (ASan+UBSan+LSan, fd=6) and
+     test_next_shot.c (shot_0000..0002 non-overwrite after resetting
+     idx=0, clean strip pixel verified BGR=0,255,0 instead of 0xFFFF
+     overlay).
+
+README REVAMP (README.md):
+  - Replaced changelog-style notes with a clean project README:
+    centered header, highlights, controls table, fpjvm.cfg reference,
+    build/WITH_* flags, layout table, limitations, and license links.
+
+BUILT ARTIFACT (2026-12-25):
+  - fpj2me.bin (366,140 B / 358K) SHA-256: c4b3a9775640f4c80687776bc5a676bca55a5ee773311459c8c8706b335d36fd
+
+2026-12-24 (17) RELEASE-SIZE & .bss PSRAM TRIMS (-156 KB .bss,
+-27.5 KB BIN).
+Gated optional diagnostics behind Makefile flags (default 0), switched
+Jazelle dispatch tables to lazy heap allocation, stripped default_cfg
+comments, and merged duplicate M3D triangle caches.
+
+HOW EACH TRIM WAS IMPLEMENTED (re-enable anytime with WITH_*=1):
+  1. Diagnostic gates (Makefile, main.c, m3g.c, lcdui.c):
+     - Makefile defines WITH_DRAWTEST?=0, WITH_JZPROBE?=0,
+       WITH_BENCH?=0, WITH_DUMP_POLY?=0 and passes them as -D flags in
+       APP_CFLAGS (main.c/m3g.c/lcdui.c also default them to 0 with
+       #ifndef for host builds).
+     - WITH_DRAWTEST: wraps draw_test() and its static uint16_t
+       pat[160*120] (38,400 B .bss) and `if (drawtest)` call site;
+       prints rebuild hint when disabled.
+     - WITH_JZPROBE: appends `jzprobe` to VM_SRCS only when == 1 and
+       gates `extern int jz_probe(...)` + `if (jzprobe)` (8,868 B
+       .text).
+     - WITH_BENCH: wraps bsink/bench_core/mem_test/swap_test/fp_bench
+       in m3g.c and `if (benchrun)` in main.c (6,844 B .text).
+     - WITH_DUMP_POLY: wraps dp_ring[96] (28,032 B .bss), dp_head,
+       dp_count, dp_add(), and gfx_dump_write(); when 0, keeps
+       `int gfx_dump_poly = 0;` so main.c links and provides empty
+       inline stubs.
+  2. Lazy Jazelle tables (jz.c, jz_asm.s, vm.h, host_main.c):
+     - Problem: static Method *jz_meth[8192] + uint32_t *jz_stat[8192]
+       pinned 65,536 B of .bss permanently even when jazelle = off.
+     - Fix: changed declarations to `Method **jz_meth;` and
+       `uint32_t **jz_stat;`. Added jz_alloc_tables() (calls
+       plat_can_alloc() before each calloc(8192, sizeof(*ptr)); on
+       failure frees jz_meth and returns 0 so caller falls back safely
+       to jazelle = off) and jz_free_tables() called in jz_shutdown().
+       Added NULL checks in jzh_invoke(), jz_quick_static(), and
+       jz_quick_invoke().
+     - CRITICAL ASM UPDATE (jz_asm.s:109, 121): because jz_stat is
+       now a pointer variable instead of a base array address, both
+       jz_qgs and jz_qps must dereference it once before indexing:
+         ldr r2, =jz_stat
+         ldr r2, [r2]
+         ldr r2, [r2, r1, lsl #2]
+     - Updated host_main.c and all scratch test harnesses to declare
+       `Method **jz_meth; uint32_t **jz_stat;`.
+  3. Embedded default_cfg trim (main.c):
+     - Removed verbose `#` comments and blank lines from default_cfg[]
+       while keeping every single `key = val` line identical.
+  4. Shared M3D triangle caches (m3g.c):
+     - Verified m3d_drawtris_impl (float) and m3d_drawtris_i_impl (int)
+       are single-threaded leaf native calls that never re-enter or
+       call each other.
+     - Replaced 4 separate static caches (45,056 B .bss) with:
+         static union { m3dv f[256]; m3dvi i[256]; } m3d_cache; (12,288 B)
+         static m3dp m3d_pcache[256];                           (13,312 B)
+         static uint32_t m3d_stamp[256], m3d_pstamp[256], m3d_gen;
+         static int m3d_cache_mode = -1;
+     - m3d_cache_begin(mode) zeroes both stamp arrays and resets
+       m3d_gen = 1 whenever mode switches (float <-> int) or m3d_gen
+       wraps to 0. m3g_reset() zeroes stamps and resets mode = -1.
+
+SIZE & .bss DELTAS (arm-none-eabi-size / arm-none-eabi-nm):
+  - part2 .text: 365,745 -> 337,981 (-27,764 B / -7.6%)
+  - part2 .bss:  279,436 -> 122,964 (-156,472 B / -56.0%)
+  - fpj2me.bin:  392,776 -> 365,236 (-27,540 B / -7.0%)
+  - Top .bss symbols now: intern_tab (32,768), m3d_pcache (13,312),
+    m3d_cache (12,288), ml (9,732), icon_cache (5,120).
+  - Verified debug build with all WITH_*=1 flags compiles cleanly.
+  - Verified T01_basic, T04_str, T10_threads, TestAudioStubs,
+    TestWave1, test_features, test_submenus, test_wave1, test_wave2,
+    test_relaunch (ASan+UBSan+LSan), and usbcast_host.py --selftest.
+
+BUILT ARTIFACTS (2026-12-24, post-trim):
+  - fpj2me.bin   (357K) SHA-256: f9dcd3e13d30dc4d11ddd37c13897ad13ae5f89aec0adffbb528e2afd0027900
+  - fpjvm_rt.jar (226K) SHA-256: 1958f3a3d124c903a9117b4ad3ec0d54ca53c35ce0f8de2c7fe1dead1c974fe7
+  - usbcast.jar  (4.2K) SHA-256: fecb4791ef104c09fb703b07e736dba364fa5292a8a4c9046538c23152c3dc5b
+
+2026-12-24 (16) FULL CODEBASE AUDIT — WAVE 2 FIXES (34 MEDIUM + 21 LOW).
+Addressed all remaining MEDIUM and LOW findings from
+full_codebase_audit.md inside fpj2me/ (zero upstream fpdoom/ changes).
+
+HOW EACH GROUP WAS FIXED:
+  Platform & Menu:
+  - main.c fatal error flow: added `static volatile int fatal_shown`
+    (reset before fpjvm_main, set in plat_exit after wait_key_sd).
+    In main(), only call con_draw()/banner_msg() + wait_key_sd() if
+    `menu_exit_code && !fatal_shown` — eliminates double key wait and
+    preserves direct `return 1` console errors instead of wiping them
+    with "exit error".
+  - main.c case-insensitive .jar: added ends_with_ext_ci(s, n, ext4)
+    checking `e[0]=='.' && (e[i]|32)==ext4[i]`, used in
+    setup_data_dir() and sidecar .jad lookup.
+  - main.c reset & args: vm_reset_all() restores `vm_platform =
+    cfg.platform`. Post-`--` arg loop also accepts -jar/-cfg/-cp so
+    `-- --gram-repin=1 -jar foo.jar` works.
+  - menu_cfg.c preserve custom values & CRLF: in
+    menu_cfg_save_atomic(), rewrite a matched line ONLY when
+    `items[idx].val_idx != items[idx].orig_idx`; otherwise copy raw
+    bytes verbatim (and still set seen_mask). Detect `use_crlf = 1`
+    if any input line had `\r\n`, and use "\r\n" vs "\n" when
+    appending missing modified keys. Added plat_can_alloc() before
+    malloc() in menu_cfg_load().
+  - fp_menu.c submenu return / limits / sort / idle: added
+    drain_keys() (up to 64 fp_key_event calls) right after
+    fp_shots_viewer_run() / fp_settings_run() return so buffered
+    KP_SOFT2 doesn't exit fpj2me. Raised MENU_NAME_MAX to 48 and
+    MENU_ICON_PATH_MAX to 64. Replaced `(*a|32)` sort (which broke
+    '_'=0x5F -> 0x7F after 'z') with explicit `if (c>='A'&&c<='Z')
+    c+=32;`. Removed early no_jars_screen() exit when ml.n==0 so
+    Image Viewer/Settings stay open. Moved fp_lcd_flush()/wait()
+    inside `if (redraw)` (kills 100 Hz idle flush).
+  - menu_shots.h/.c: raised SHOTS_NAME_MAX to 64 (full[96], info[80]),
+    fixed cmp_desc() to proper A-Z->a-z tolower, added
+    plat_can_alloc() before row malloc().
+  - fp_font.c: in fp_sans_text_clip(), if max_w < ell_w draw at most
+    one '.' (if it fits) and return instead of overflowing with "..".
+  - fp_platform.c: keytrn[1][i] = keymap[i] ? (keymap[i] | 1u<<15)
+    : 0 (no spurious 0x8000 for unmapped keys). Added offsetof
+    _Static_asserts on fatdata_t.csize (48) and fatdata_t.flags (50)
+    (note: upstream fatdata_t adds lastname+lastdir=8 B under
+    FAT_WRITE).
+  - menu_meta.c: try_read_jad() verifies case-insensitive .jar
+    suffix before overwriting last 4 chars. Makefile: removed unused
+    `check` from .PHONY.
+
+  Core VM:
+  - interp.c catch loop: when resolve_class() returns NULL inside
+    exception:, check `if (!vm.exc) break; ec = CLS(vm.exc);
+    continue;` so remaining catch handlers test against the NEW
+    exception class rather than stale `ec`.
+  - interp.c & natives.c newInstance: replaced class_find_method()
+    (which walks super) with direct loop over target class's own
+    methods matching `!(access & ACC_STATIC)`, `"<init>"`, `"()V"`.
+  - interp.c & natives.c OOM preservation: in resolve_class() and
+    n_cls_forName(), wrap vm_throw(NoClassDef/ClassNotFound) in
+    `if (!vm.exc)` so an already-pending OutOfMemoryError survives.
+  - interp.c GC root: added `gc_mark_word(jtr_exc);` in
+    vm_enum_roots().
+  - interp.c <clinit> block fail: also clear `cur_thread->blocked_on
+    = 0; cur_thread->wake_ms = 0;`.
+  - interp.c backward switches / goto_w: call TICK() when
+    `np < (int64_t)off` (0xaa/0xab) or `d < 0` (0xc8).
+  - interp.c find_impl(): exclude ACC_PRIVATE alongside ACC_STATIC
+    and ACC_ABSTRACT.
+  - interp.c quickening: check `jz_hw[0xb4] && jz_hw[0xe0]` (and
+    0xb5/0xe1) before calling jz_quicken().
+  - natives.c: guarded n_ps_write() with `n < 0 ||
+    (uint64_t)n*4+1 > UINT32_MAX || !plat_can_alloc(...)`. Called
+    diag_pump_keys() in usb_fill() partial-RX branch at ~16 ms
+    cadence (even when nthreads_alive==1). Checked ifld() < 0 in
+    i_bn_xform() (sets bn_init_done=-1 and throws NoSuchFieldError).
+  - res.c: check fseek()==0 && ftell()>=0 && <=UINT32_MAX in
+    res_find(); check `n <= UINT32_MAX - 64u` in res_load(); validate
+    `coff <= size && csz <= size - coff && coff <= INT32_MAX` in
+    open_jar() and 64-bit `doff <= INT32_MAX` with checked fseek()
+    in res_read().
+  - thread.c: in n_wait(), throw IllegalArgumentException for ms < 0
+    BEFORE releasing the monitor. In mon_try_enter(), guard
+    `(w & 0xffffffu) >= 0xffffffu` with die() to prevent owner tid
+    corruption. (Note: wake_ms=0 on interrupt was already fixed in
+    Wave 1.)
+  - mem.c: promoted oom_n to file-scope `static int gc_oom_n` and
+    cleared gc_oom_n, pf_gc_ms, pf_gc_n in mem_reset().
+
+  Graphics, JPEG, M3G & Jazelle:
+  - lcdui.c present_core2(): guard `fw<=0||fh<=0||sw<=0||sh<=0||
+    (int64_t)srclen < (int64_t)sw*sh`, clamp dw/dh >= 1. If geometry
+    unchanged and diag_overlay_on && diag_clean_strip, call
+    diag_restore_strip() BEFORE blitting so letterbox borders never
+    retain stale overlay pixels.
+  - lcdui.c `* + #`: guard `diag_star_ms != 0` and track
+    `diag_pound_swallow` so the `#` down+up completing `* + #` are
+    both consumed instead of leaking into keyq[].
+  - lcdui.c g_poly(): moved `n<3||n>256` and overflow-safe
+    `n > ALEN - off` checks BEFORE dp_add().
+  - lcdui.c PNG inflate: added png_zlib_check(z, zp) validating
+    zp>=6, CM==8, CINFO<=7, ((CMF<<8)|FLG)%31==0, !(FLG&0x20), and
+    passed `zp - 6` (stripping 4-byte Adler-32 trailer) in both
+    g_pngDecode() and gfx_png_decode_icon().
+  - lcdui.c sw_out(): 64-bit `n64 = (uint64_t)w*h`, check
+    `0 < n64 <= UINT32_MAX/3`, verify pix/alpha ALEN >= n, check
+    `tot <= swap_cap && swf_end <= swap_cap - tot && fseek()==0`.
+  - lcdui.c g_fsWrite(): `if (fclose(f) != 0) ok = 0;`.
+  - lcdui.c bounds: `len > n - off` in g_text/g_stringWidth;
+    ALEN(a[3])>=3 in g_pngInfo; int64_t diffs in g_tri2 and g_getRGB;
+    g_drawRGB checks dstr>0, int64_t doff/o, and throws AIOOBE on
+    visible OOB source pixel.
+  - lcdui.c gfx_swap_reset(): reset swap_path="fpjvm.swp",
+    gfx_midlet_w/h=240/320, gfx_lcd_w/h=240/320, gfx_scale_mode=1,
+    fs_83=0, diag_pound_swallow=0.
+  - jpeg.c: changed Jpg.q to uint16_t; clamped DC pred to
+    [-32768,32767] and dequantized coeff in int64_t to [-2047,2047];
+    in restart-marker loop, `if (j->pos + 1 >= j->len) goto done;`
+    (fail instead of returning ok=1); in SOS, require Ss==0, Se==63,
+    AhAl==0.
+  - m3g.c: split plat_can_alloc() per malloc in n3_lrbind(); single
+    combined malloc block in n3_render_body() vertex scratch; guard
+    ush>=31 shift in draw_span(); in project(), use fast int64_t
+    only when `w<=1<<30 && |x,y,z|<w`, else double fallback; in
+    clip_plane(), right-shift da/db while >1<<45 and check den!=0;
+    validate iw/ih/stride/ALEN in n3_bg(), bpp/bounds in i2d_cv(),
+    w/h/scan/bits in m3d_dpx(), l==0||NaN in g_rot(), sn==0 in
+    g_kmix(), duration>0/nc>0/ALEN in g_kfs()/n3_*; reset pcf/npcf
+    and C_* scalars in m3g_reset().
+  - jz.c: jz_exclude("b4"/"b5") also disables and traps 0xe0/0xe1;
+    jzh_invoke() checks idx<8192, m!=NULL, 0<=vindex<nvtable;
+    jz_shutdown() clears ctx.table, jz_state, jz_len (both JZ_SIM
+    and target).
+  - jz_asm.s: replaced all 5 `bxj lr` sites (lines 87, 100, 112,
+    123, 145) with `adr r12, jz_unavail; bxj r12` (ARM fallback must
+    be a code address, not the bytecode pointer).
+  - jzprobe.c: cast `(uint64_t)(t1 - t0) * 1000000ULL` so ns math
+    never wraps after ~4.3 s.
+
+  Java RT, UsbCast & Host Runner:
+  - String.java: indexOf(s, from) returns `n==0 ? count : -1` when
+    from >= count; byte[] ctors and getChars validate null/bounds;
+    UTF-8 2/3/4-byte decoder consumes dangling continuation bytes
+    (0x80..0xbf) so truncated 3-byte EOF emits one '?' (caught by
+    TestWave2).
+  - Float.java: compare() uses floatToIntBits tie-breaker so
+    NaN > +0.0f > -0.0f.
+  - Math.java: min/max propagate NaN and distinguish -0.0 vs +0.0;
+    round(float) special-cases 0.49999997f -> 0 and uses
+    `floor((double)a + 0.5)` (round(double) handles
+    0.49999999999999994 -> 0L).
+  - RecordStore.java: validate header/record len in load(), null/len/
+    off in add/set/get/delete; track storeNames Vector for
+    listRecordStores(); defensive byte[] copy in enumerateRecords();
+    advance Enum.pos AFTER st.getRecord() so exceptions don't skip
+    elements.
+  - UsbCast.java: stop() also closes conn; run() re-checks closed
+    after Connector.open(); synchronized(img) around drawPixels and
+    drawImage; send 'Q' only when closed==true.
+  - Calendar.java: added dirty flag + TimeZone rawOffset; set(f,v)
+    marks dirty=true and get()/getTime()/getTimeInMillis() call
+    recompute().
+  - Timer.java: pick earliest due task, advance periodic tasks via
+    `due.next = now + due.period` (no catch-up bursts), replace
+    Thread.sleep(<=20) with `this.wait(wait)` woken by notify() in
+    add()/cancel().
+  - Display.java: drain up to 4 polled keys and 4 callSerially items
+    per tick (bounded so rendering isn't starved).
+  - Canvas.java: only consume -6/-7 when `i < commands.size()` so
+    -7 still reaches keyPressed() with 1 command on non-fullscreen.
+  - List.java: shift chk[] on delete(i) instead of clearing; check
+    `n > 0` before toggling chk[sel] on FIRE.
+  - TextBox.java: guard `text.length() > 0` before multi-tap
+    substring(0, length-1).
+  - Font.java: validate face and style bits; safe `len > length-off`.
+  - InputStreamReader.java: validate continuation bytes & EOF -> '?',
+    consume 4-byte lead+3 bytes -> '?', null/bounds checks in read().
+  - ByteArrayInputStream/OutputStream/UsbConnection/Image/Image2D/
+    Graphics: replaced `off+len > len` with `len > arr.length - off`;
+    Image.createImage(Image) calls src.px() (restores swapped image);
+    Graphics drawRoundRect/fillRoundRect handle rw/rh<=0 or aw/ah<=0.
+  - TiledLayer.java: `n >= ntiles` keeps cells on equal-size reload.
+  - Sprite.java: setImage() preserves tr/frame/seq if nframes>=old;
+    crect() returns empty rect when cw==0||ch==0; collidesWith()
+    early-outs on empty crect.
+  - Hashtable/AbstractStringBuilder/ChoiceGroup/Inflate/Thread/
+    DirectUtils/M3D/Manager: reject negative caps, clamp sel on
+    ChoiceGroup.delete, validate zlib CMF/FLG/FDICT & strip 4-byte
+    trailer in Inflate.java, activeCount() checks isAlive, null/size
+    guards in DirectUtils.drawPixels & M3D.setupBuffers/frustumxi/
+    drawArrays/drawElementsub, reject loopCount==0 or <-1 in Manager.
+  - host_main.c: reject heap_kb<=0 || meta_kb<=0; chunk usleep() into
+    <=100 ms slices.
+
+  - Verified: T01_basic, T04_str, T10_threads, TestAudioStubs,
+    TestWave1, TestWave2 ALL PASS, test_features, test_submenus,
+    test_wave1, test_wave2 ALL PASS, test_relaunch (ASan+UBSan+LSan),
+    and usbcast_host.py --selftest.
+
+BUILT ARTIFACTS (2026-12-24, Wave 2):
+  - fpj2me.bin   (384K) SHA-256: 64b2c0c4dde1fe1b460d95846c8c76ecb7d7d5f1bba1bdd8129133e7111c0a11
+  - fpjvm_rt.jar (226K) SHA-256: 8c08dfe642bb23a2b386995fc110c4be3b6fc70db02c05c71adcb4e5276c1aeb
+  - usbcast.jar  (4.2K) SHA-256: 80ff437220e95606657faac5e2ffa96a76e506f86b3e77fc2b514d636e1d94e0
+
+2026-12-24 (15) FULL CODEBASE AUDIT — WAVE 1 FIXES (12 CRITICAL + 25 HIGH).
+Completed full read-only audit of all C/H/ASM/Makefile/compat/usb/rt
+sources (full_codebase_audit.md) and resolved all 12 CRITICAL and
+25 HIGH fpj2me/ findings (upstream fpdoom/usbio.c skipped).
+
+CRITICAL FIXES (cause -> fix):
+  1. mem.c meta_grow(): reused freed Java heap tail without zeroing,
+     leaving garbage in c->state/m->native. Fix: `memset(meta_ptr, 0,
+     chunk);` right after assigning meta_ptr.
+  2. menu_cfg.c menu_cfg_save_atomic(): on >16 KB / fseek fail / OOM /
+     short fread, wrote only modified keys over cfg. Fix: track
+     `existed = (rf != NULL)`; if existed, require sz<=16384,
+     plat_can_alloc, non-NULL malloc, and exact fread()==sz or abort
+     returning 0 untouched.
+  3. menu_cfg.c replacement: delete-before-rename could lose cfg on
+     battery pull. Fix: try direct rename first; on FAT failure move
+     cfg->bak, move tmp->cfg (roll back bak->cfg on error), then
+     remove bak. recover_cfg_if_missing() restores bak->cfg on boot.
+  4. compat/microfat.c fat_move_entry(): flushed dir entry (buf1)
+     before newly allocated FAT chain (buf2). Fix: call
+     fat_flush_buf2(fatdata) right after fat_create_name() before
+     clearing the old dir entry.
+  5. main.c auto heap sizing: unsigned size_t underflow bypassed OOM
+     check and subtracted 64 bytes instead of 64u<<10. Fix: reject
+     negative cfg values, fix `64u << 10`, guard `meta >= avail ||
+     avail - meta <= reserve`, cap auto meta with 256 KB heap floor.
+  6. fpmath.c fp_strtod(): early break on 0/INF left n > 22 and
+     indexed past p10[23]; memcmp("Infinity",8) over-read short
+     strings (caught by ASan). Fix: return +-0.0 / +-INF immediately
+     inside loop and use short-circuit char comparisons.
+  7. loader.c parse_class(): CP_UTF8 memcpy and Code alloc+copy ran
+     before bounds check; code_len+1 wrapped at UINT32_MAX. Fix:
+     check `(size_t)(r.end - r.p) < l` before alloc/copy and reject
+     code_len == UINT32_MAX.
+  8. loader.c class_array_by_name(): `strlen(e) - 2` underflowed on
+     "[L" and overflowed tmp[300]. Fix: require `elen >= 3 &&
+     e[elen-1] == ';' && elen - 2 < sizeof tmp`.
+  9. natives.c n_usb_read/write(): signed `off + len > alen` wrapped
+     negative. Fix: `off < 0 || len < 0 || len > alen - off`.
+  10. lcdui.c g_getRGB() / Image.java getRGB(): overflowable x+w/y+h
+      and unchecked source pixel index s. Fix: `w > this.w - x ||
+      h > this.h - y` in Java and int64_t max_s vs plen/alen in C.
+  11. jzprobe.c survey(): `code[1]=0; code[2]=4;` encoded slot 1024
+      (4 KB OOB past arr[32]). Fix: `code[1]=4; code[2]=0;` (slot 4).
+  12. lcdui.c sk_setup() & m3g.c memory cluster:
+      - sk_setup() stored cls before all Image2D field lookups
+        succeeded, overwriting word 0 (Class*). Fix: populate local
+        swk tmp and assign sk[k]=tmp only after all lookups pass;
+        set swf_bad=1 on failure.
+      - m3g_reset() unconditionally freed Java heap pointers when
+        g_jh_on==1. Fix: `if (!g_jh_on) free(...)`.
+      - m3d_rast() left m3d_fixed==1 after drawtrisi(). Fix: set
+        `m3d_fixed = 0;` at start of m3d_rast().
+      - m3d_drawtris* & n3_render_body(): added ixlen, id>=0, p/q>=0,
+        len[s]>=0, C_tw/C_th>0, and array bounds checks.
+
+HIGH FIXES (cause -> fix):
+  - compat/microfat.c: cross-cluster LFN delete now steps to last
+    sector of previous cluster (`next + csize - 1`) with cycle guard;
+    fat_make_dir() rolls back entry on alloc/expand failure;
+    fat_move_entry() rejects ./../descendant move, rolls back on -4,
+    handles case-only rename; fat_flush_buf1/2 keep dirty flag on
+    fat_write_sec() error.
+  - fp_platform.c: bounded SPI/LCM waits (FPJ_RETIRE_MS=150u);
+    sys_lcd_write() calls fpj_spi_retire_frame(); plat_file_rename()
+    handles '\\' and NULL; fp_usb_init() guards SC6531E regs with
+    _chip==1 and always calls usb_init(); fp_usb_reset() drains
+    usb_buf; fpj_usb_pump() uses 64 B peek ring so upstream
+    usb_read() keeps calling static usb_check_int() (EP0 handler).
+  - main.c: `__attribute__((returns_twice))` on fpj_setjmp,
+    `noreturn` on fpj_longjmp, `volatile` on in_menu_mode /
+    menu_exit_code; raised cfg_load() max buffer 8 KB -> 16 KB to
+    match menu_cfg.c + .bak recovery; con_toggle() ON swaps
+    sys_framebuffer(con_buf) before con_draw(), OFF waits
+    refresh_busy first.
+  - res.c: open_jar() checks ftell()>=0, p+46+nl<=csz, and
+    plat_can_alloc(); overflow-safe `(uint32_t)len > outlen - outpos`;
+    inflate_core() uses `Inf *s = sp` pointer (avoids >3.6 KB ARM
+    stack frame).
+  - interp.c / thread.c / loader.c: 64-bit delta & target bounds on
+    tableswitch/lookupswitch; newarray validates 4..11; TS_JOIN
+    interrupt wakeup + wake_ms=0 + <=50 ms sleep chunks (avoids
+    uint64->uint32 wrap spin); cp_utf8/cp_class_name tag/range checks.
+  - lcdui.c / jpeg.c / m3g.c / jz.c / jzprobe.c: bounds in g_blit /
+    g_blit565; g_swapRead checks NPE/ALEN and removed destructive
+    "wb" fallback; fs_path sanitizes via fs_longname; g_pollKey skips
+    midp==0 before next_is_down; separated host 0x0f/0x1b 5000 ms
+    Decline hold from keypad_read_pb(); PNG ctype/(ctype,depth) &
+    overflow checks; plat_can_alloc() before malloc(); aligned
+    n3_lrrelease() stores; n3_clear NULL check before cap_clear_rec;
+    jz_ready_end bounds, jz_loop caches `from`, jz_classify checks
+    p+n<=end and excludes jsr/ret/jsr_w, jzh_return checks
+    vm.slice/vm.sw, jz_probe() calls jz_off() before returning.
+  - Java RT & UsbCast: LayerManager/Graphics saturating long clip math
+    (fixes empty default clip when x/y>0); M3G Loader bounds & R.str()
+    end; Integer/Character radix 2..36; DirectUtils exact 16-entry
+    TR_TAB + transformPixels + DRAW_LOCK; GameCanvas keyLock; Display
+    synchronized setCurrent() setting d.display before current;
+    RecordStore injective hex escaping, Fs.write() check + rollback,
+    synchronized ops; UsbCast readHeader() passes partial "FPJ" state
+    to syncMagic(st); StringBuffer & Vector synchronized;
+    Graphics.copyArea() bounds.
+
+BUILT ARTIFACTS (2026-12-24, Wave 1):
+  - fpj2me.bin   (379K) SHA-256: 734a75a1642f400befd856873f9e91ba91fcb436c77ce7917606a51c4af182ae
+  - fpjvm_rt.jar (224K) SHA-256: df3cf715a1d531ca7155af3c9f0e2275386ac6f0290b824f08a313ce427f32b5
+  - usbcast.jar  (3.9K) SHA-256: d2a6da8301ba655428af22467bbab8dc59c632db53f5b0199200d25fd565a39f
+
+2026-12-24 (14) OPTIMIZATIONS, OVERLAY UPGRADE, MENU METADATA/ICONS,
+MARQUEE, ZERO-COST AUDIO, IMAGE VIEWER & LIVE SETTINGS.
+Landed targeted FPS/USB optimizations and major UX upgrades inside
+fpj2me/ (zero upstream fpdoom/ edits).
+
+HOW EACH FEATURE / OPTIMIZATION WAS IMPLEMENTED:
+  1. FPS & USB optimizations (interp.c, lcdui.c, UsbCast.java,
+     usbcast_host.py):
+     - TICK() samples plat_time_ms() less frequently to avoid the
+       SC6531E hardware timer retry loop (`while (t1 != t2)`) on
+       every slice when idle-free.
+     - present_core2(): when `!rot && dw==sw && dh==sh && fw==sw &&
+       fh==sh && ox==0 && oy==0`, uses a single memcpy(fb, src,
+       sw*sh*2) instead of building xmap[1024] and looping row by row.
+     - UsbCast.java: when already synchronized, reads the 9-byte
+       header directly via readN(0, 9) instead of 1-byte syncMagic()
+       transitions; carries partial "FPJ" match into syncMagic(st)
+       on lost sync; added flags==1 dirty-rect updates.
+     - usbcast_host.py: bumped ACK_TIMEOUT_MS from 150 -> 1000 so
+       transient stalls don't cause resend/desync storms.
+  2. In-game `* + #` overlay upgrade (lcdui.c):
+     - Live FPS computed from diag_fps_cnt / dt over 1 s window (no
+       SD logging required) shown alongside free Java heap (`H:`) and
+       largest free PSRAM block (`R:`).
+     - Key `0` (swallowed while overlay open) writes clean 128x160
+       24-bit BMP to /fpbin/shots/shot_XXXX.bmp by substituting
+       diag_clean_strip for the bottom DIAG_OVERLAY_H rows; flashes
+       `BMP OK` / `BMP ERR` for 2 s.
+     - Continuous 5000 ms Decline hold (DIAG_EXIT_HOLD_MS=5000u)
+       calls diag_force_exit() -> plat_exit(0) -> fpj_longjmp back to
+       fp_menu (swallowed while overlay open). Zero idle overhead when
+       closed.
+  3. fp_menu real titles + 12x12 icons (menu_meta.h/.c, lcdui.c,
+     fp_menu.c):
+     - menu_meta_read() reads sidecar .jad first, then falls back to
+       META-INF/MANIFEST.MF via minimal ZIP central-dir reader
+       (always closes FILE* immediately). Handles RFC folded lines
+       (leading single space), BOM, CRLF, MIDlet-Name, and MIDlet-1
+       name/icon fallback.
+     - gfx_png_decode_icon() decodes PNG directly into a 12x12 RGB565
+       + 1-bit mask slot (nearest-neighbor downscale, never touches
+       Java heap); fp_menu caches 16 slots and draws a 4x4 fallback
+       dot on missing/bad icons.
+  4. fp_menu marquee (fp_font.h/.c, fp_menu.c):
+     - Added sans_draw_glyph_xclip() and fp_sans_text_scroll() with
+       clip_x0/clip_x1 clipping; selected overflowing titles ping-pong
+       at ~30 px/s (MQ_PAUSE_MS=800u, MQ_MS_PER_PX=33u).
+  5. Zero-cost audio stubs (Manager.java, Nokia Sound):
+     - Manager.createPlayer() returns lightweight Stub immediately
+       without draining InputStream; realize/prefetch/start/stop/
+       deallocate/close/playTone are instant O(1) state transitions;
+       cached EMPTY_STR/EMPTY_INT arrays; no buffers or threads.
+  6. Image Viewer submenu (menu_shots.h/.c, fp_menu.c):
+     - Pinned green at index 0 (`MENU_PIN_N=2`). Scans /fpbin/shots/
+       for *.bmp (case-insensitive, newest-first).
+     - bmp_stream_draw() validates 54-byte header (BM magic,
+       dib_size>=40, 24-bit BI_RGB, w/h in +-1024, 4-byte padded
+       stride, file size check), reads one BGR888 row at a time,
+       converts to RGB565 straight into fb, and closes FILE* per frame
+       (zero 61 KB alloc).
+     - Two-step delete on key `0`: 0 -> "0:DEL?" -> 0 -> "0:SURE DEL?"
+       -> 0 -> plat_file_remove(); any other key cancels.
+  7. Live Settings submenu (menu_cfg.h/.c, fp_menu.c, main.c):
+     - Pinned green at index 1. Edits 10 fpjvm.cfg keys (err_log,
+       key_log, swap, vsync, jazelle, m3g_res_div, m3g_skip_tiny,
+       m3g_affine, m3d_all_float, fps_log).
+     - menu_cfg_save_atomic() preserves comments, blank lines,
+       inline `#`, unknown keys, and writes via fpjvm.tmp +
+       fflush/fclose + crash-safe swap; calls fpjvm_cfg_reload() so
+       the next JAR launch applies changes immediately.
+
+2026-12-23 (13) INDEPENDENT MODULAR RUNTIME, AC2/AC3/AC-REVE
+COMPATIBILITY, RELAUNCH & USBCAST FIXES, AND SANS fp_menu REVAMP.
+Built an independent, modular CLDC 1.1 / MIDP 2.0 + M3G/M3D + Jazelle
+DBX runtime inside fpj2me/ while keeping upstream fpdoom/ 100%
+unmodified (`git -C .. status --short` shows only `?? fpj2me/`).
+
+ARCHITECTURE & UPSTREAM-CLEAN INTEGRATION:
+  - Modular VM & runtime: mem.c (conservative mark-sweep GC + metadata
+    arena), loader.c, interp.c, thread.c (preemptive green threads &
+    monitors), natives.c, res.c (ZIP/JAR reader), fpmath.c, lcdui.c
+    (2D RGB565, PNG, DejaVu fonts, optional image swap file), jpeg.c,
+    m3g.c (M3G + Nokia M3D software 3D rasterizers), jz.c / jz_asm.s /
+    jzprobe.c (ARM926EJ-S Jazelle DBX assist + hardware probe with
+    `jazelle = off` pure-C fallback), main.c, and rt/ Java library.
+  - Zero edits to upstream fpdoom/: LFN-capable compat/microfat.c
+    overrides microfat.o (with _Static_assert ABI checks on fatdata_t
+    == 52 and fat_entry_t == 32), app-side fat_mkdir() and
+    sys_lcd_write() live in fp_platform.c, and freestanding ARMv5TE
+    fpj_setjmp/fpj_longjmp live in fpj_jmp.s.
+  - 4 MB PSRAM & 128x160 portrait starter config (fpjvm.cfg):
+    swap = 1, lcd_resolution = 128x160, draw_direction = 0, plus
+    clear comments on `jazelle = off` vs `auto`.
+  - Bundled THIRD_PARTY_NOTICES.md covering DejaVu fonts and
+    third-party components.
+
+INPUT, WRAPPER & DIAGNOSTIC FIXES (AC2 / AC3 / AC: REVELATIONS):
+  - Round 8/CLDC wrapper & radix audit: added/verified missing
+    methods including Integer.valueOf(String,int), Long.valueOf /
+    Long.parseLong radix overloads, Byte.valueOf / Byte.parseByte
+    radix overloads, Integer(String), decode(), and getInteger().
+  - Fixed itel it2163 key mapping: map_key(0x01) -> -5 (FIRE/CENTER).
+  - Unconditional buffered key pumping: added diag_pump_keys() with a
+    32-entry keyq[] ring pumped from thread.c, interp.c TICK(), and
+    sliced plat_yield_ms() in main.c so keypresses never stall when a
+    game stops repainting.
+  - Compact 3x5 bitmap `* + #` diagnostic overlay in lcdui.c showing
+    live K (last keys), Q (keyq depth), D (dispatched), P (presents),
+    C (Display.current), T (thread states), and compact E (error, e.g.
+    `NSME:Integer.method(sig)`), plus `err_log` / `key_log` (0/1)
+    toggles in fpjvm.cfg controlling /fpbin/fpjvm_err.txt and
+    /fpbin/fpjvm_key.txt.
+  - On-phone fpjvm_key.txt trace caught Display.uiThread starvation on
+    ac-reve.jar and ac3.jar (starved 12-22+ s inside synchronized
+    Display.paintNow()). Fixed by moving present(im) outside
+    `synchronized (this)` in Display.java:paintNow(), changing
+    `while ((k = Gfx.pollKey()) >= 0)` to `if` in Display.java:run(),
+    adding fair mon_exit() handoff (`vm.sw = 1` when another thread is
+    TS_MONBLOCK on the released monitor) in thread.c, and adding
+    frame-synchronized KEYUP deferral in lcdui.c for games that clear
+    key masks inside keyReleased().
+
+FULL CODEBASE AUDIT FIXES:
+  - lcdui.c: g_swapRead() switched from unsupported `"ab"` mode to
+    `"r+b"` + `fseek(SEEK_END)`.
+  - interp.c: added missing SYNC() before resolve_field() (0xb2-0xb5)
+    and rooted `saved` exception across resolve_class() in exception:.
+  - compat/microfat.c: preserved cluster number in fat_delete_entry2()
+    instead of overwriting it with sector number.
+  - m3g.c: freed g_tv, g_pv, g_pvok in m3g_reset().
+  - main.c: drained pending sys_event() keyups after banner_msg() so
+    menu-launch keys do not leak into the launched MIDlet.
+
+EXIT -> fp_menu -> RELAUNCH HANG FIX:
+  - Root cause (proven in obj_sd/fpj2me_part2.elf disassembly): under
+    TWO_STAGE=1, fp_platform.c is compiled separately into part1 and
+    part2. lcd_appinit() wrote part1's static `fpj_plan`, so LTO
+    stripped `fpj_plan` from part2 and constant-folded
+    fpj_lcd_is_portrait() to 0. In part2, con_draw() then branched to
+    unbounded `sys_wait_refresh()` (no timeout) instead of the 50 ms
+    bounded fpj_lcdc_wait_frame(), and `--gram-repin` was a silent
+    no-op. On Game 2, stale con_n/con_col triggered con_draw() right
+    after the green "loading x.jar" banner, hanging relaunch.
+  - Fix (fp_platform.c): added fpj_plan_active() deriving portrait
+    state from shared sys_data (!(mac & FPJ_MAC_MONO) && w1==128 &&
+    h1==160), reconstructed CASET/RASET window in fpj_lcd_gram_reset()
+    for part2, and routed non-mono LCD waits in main.c through the
+    bounded 50 ms fpj_lcdc_wait_frame() / fp_lcd_flush() path.
+  - Full VM reset hygiene:
+    * main.c: reuse framebuf_mem when lcd_w/lcd_h are unchanged (no
+      PSRAM churn); wait refresh_busy and clear con_n/con_col/
+      con_lines/con_gfx, cfg (reset to default_cfg_vals), cfg_missing,
+      key_turn, m3g_*/m3d_* options, fs_dir/fs_prefix, swap_on/
+      swap_cap, period_us/deadline_us, and pf_* counters; bound
+      sys_event() drain loops to 64 iterations.
+    * interp.c: clear icache[256], jtr_m/jtr_off/jtr_n/jtr_exc, and
+      last_key_pump_ms (eliminates dangling Class*/Method* pointers).
+    * thread.c: reset main_thread_failed, f_tid/f_name/f_daemon/
+      f_prio, pf_wake_tid/pf_sl_*, and sched_last_hb.
+    * lcdui.c: reset gfx_last_present, swf_*/sw_*/wn/w_bestn, pres_*,
+      gfx_* log/debug flags, and gfx_soft_rot.
+    * mem.c: reset mark_overflow and mstack_cap.
+    * m3g.c: reset st_*, pf_n3_ms, m3d_fixed, C_fast, C_wshift,
+      cap_ids, cap_hash.
+    * jz.c: reset st_runs, st_exc0, st_exc4, st_hwtime.
+    * res.c: zero Src slot on open_jar() failure.
+  - Verified with ASan + UBSan + LSan 4-game back-to-back relaunch
+    stress test (ac2 -> ac-reve [forced main_thread_failed=1] -> ac3
+    -> ac2): rc=0, identical fb hash on both ac2 runs,
+    main_thread_failed cleanly reset, zero sanitizer errors or leaks.
+    T01_basic, T04_str, T10_threads all PASS.
+
+USBCAST INSTANT-EXIT FIX (fp_platform.c):
+  - Root cause: upstream fpdoom/usbio.c:usb_write() sends all bytes
+    synchronously but omits `s += len;` on the final chunk (<= 64 B),
+    returning 0 for 1-byte ACKs ('R', 'K', 'Q'). The moment the PC
+    read 'R' and opened the KDE dialog, fp_usb_write() saw 0 != 1 and
+    returned -1 -> UsbOut.write() threw IOException -> UsbCast.run()
+    called owner.notifyDestroyed() back to fp_menu.
+  - Fix: fp_usb_write() returns `(int)len` after the synchronous
+    usb_write() completes. Also added a 1-byte `fpj_usb_peek` buffer
+    in fpj_usb_pump() / fp_usb_read() / fp_usb_available() so idle
+    EP0 pumping never discards the first byte of an incoming frame.
+
+fp_menu VISUAL REVAMP (fp_font.h, fp_font.c, fp_menu.c, Makefile):
+  - Added proportional DejaVu Sans Condensed helpers (regular + bold,
+    with `..` ellipsis truncation) and fp_fill_rrect() while keeping
+    existing 8x8 helpers for banner_msg().
+  - Switched fp_menu to 13 px DejaVu Sans Condensed with 15 px row
+    pitch (8 cleanly spaced rows on 128x160), rounded deep blue-teal
+    selection pill with 2 px cyan-blue accent bar, slate header/footer
+    bars, subtle hairline row dividers, muted coral Exit label, and
+    cyan-blue scrollbar thumb.
+  - Moved fontdata into APP_SRCS (--gc-sections strips it from part1;
+    final fpj2me.bin stayed 345K with zero size growth).
+
+BUILT ARTIFACTS (2026-12-23):
+  - fpj2me.bin   (345K) SHA-256: f571dea55ac3c47b836c723381b166b1469960cc4a9fb2312497cc9535de7e75
+  - fpjvm_rt.jar (221K) SHA-256: 49c0e6b31ff1692206a32b564b583de6eaec0f40e063dce84669ef12430ab68c
+  - usbcast.jar  (3.4K) SHA-256: 323cbbebf2f3e5dc17b7c69c0360faff6da20eead3c5ea7bfd9caa066b7abcdb
+
+2026-11-25 (12) FULL-SPEED USB BULK STREAMING (0.1-0.2 fps ->
+12-20 fps; kills the "usbcast: ACK timeout — resending" spam).
+Round 11 gave a perfect link — cold-boot enumeration, the 'R'
+handshake, KDE Wayland casting all worked — but frame streaming
+crawled: 0.1-0.2 fps and the frame counter jumping 2 -> 3 -> 9 ->
+12 -> 13 -> 15. THREE stacked root causes:
+
+STEP 1 — THE DIAGNOSIS:
+
+  (a) TIMER-TICK STALL IN THE BULK RX FILL (the big one). A
+      40,969-byte frame is 641 64-byte bulk packets. usb_fill()
+      (src/natives.c, the comm:usb InputStream fill loop) called
+      fp_sleep_ms(2) after EVERY partial drain — and on target
+      fp_sleep_ms() -> fpdoom's sys_wait_ms() busy-waits on the
+      hardware timer at 0x8100300c, where a 2 ms request
+      quantizes to a FULL timer tick (~10-16 ms, user-measured on
+      the real phone). Hundreds of ring refills later that is
+      >5 seconds per frame; the 2048-byte usb_buf ring sits
+      starved, EP2 OUT NAKs packet after packet, and the host
+      watches its 5 s ACK_TIMEOUT_MS expire mid-transfer.
+
+  (b) HOST ACK TIMEOUT -> FRAME DESYNC. Once the timeout fired,
+      usbcast_host.py resent a NEW "FPJ2" header into the middle
+      of the still-arriving old frame, so UsbCast.jar burned CPU
+      scanning byte-by-byte for the next sync point — a slow
+      spiral on BOTH sides of the wire.
+
+  (c) PIPEWIRE QUEUEING LATENCY. While usbcast_host.py blocked on
+      the phone's 'K' ACK, GStreamer's pipewiresrc kept pushing
+      desktop frames into an unbounded queue in front of
+      videoconvert; fdsink fed us the PAST, frame after frame.
+
+STEP 2 — THE PHONE FIX (src/natives.c usb_fill(), three-phase
+  state machine; fp_platform.c Round-12 section documents the
+  transport contract; fpdoom files, the Round 7 LCD pipeline and
+  Round 11 fp_usb_init() untouched):
+
+    ACTIVE (first byte of the read seen, rem > 0): tight spin over
+      fp_usb_read(dst+got, len-got) — NO fp_sleep_ms at all. Each
+      call is already "spin-poll usb_check_int() + usb_read(p, rem,
+      0)": fpdoom's usb_read(..., USB_NOWAIT) services the UDC
+      interrupt handler (EP0 control transfers included) whenever
+      the 2 KB ring has >= 64 bytes free, then drains the ring to
+      EMPTY before returning. One loop pass is microseconds on
+      the 208 MHz ARM926 — the ring never wedges full, the host
+      NAKs at most one pass, and full-speed bulk (64-byte packets
+      every ~60 us of wire time) is drained essentially as it
+      arrives.
+
+    KEYPAD/EXIT POLLING at a ~16 ms cadence (FPJ_USB_KEY_POLL_MS,
+      gated on fp_time_ms() == sys_timer_ms()): midp_paint_pump()
+      plus a re-check of the close() abort flag every ~16 ms of
+      streaming. The exit key (RSOFT) still breaks any blocked
+      bulk read — bounded by one poll period — without
+      per-packet pump overhead. The abort check at the loop top
+      plus the post-pump recheck close the race where keyPressed
+      -> close() lands mid-pump.
+
+    IDLE (not one byte of this read yet): the ONLY remaining
+      yield — midp_paint_pump() + fp_sleep_ms(2). This is the
+      sanctioned pre-first-byte wait AND it keeps Round 11's EP0
+      enumeration service alive (fpj_usb_pump() runs from the
+      sleep path while no reader owns the ring). The ~10-16 ms
+      quantization here costs nothing: it is the inter-frame gap
+      (the host only starts the next frame after our 'K').
+
+  Why the loop lives in natives.c and not fp_platform.c: the host
+  check mock pipe is synchronous — a platform-side blocking
+  primitive would need a parallel mock implementation that the
+  host tests would never actually execute against the real loop.
+  usb_fill() in natives.c compiles VERBATIM for host and target,
+  so the 311 host checks exercise the exact production code. The
+  fp_usb_read() platform primitive keeps its signature and its
+  drain-to-empty semantics (documented in platform.h).
+
+STEP 3 — THE HOST FIX (tools/usbcast_host.py; base = the user's
+  own Round 11 edit, PRESERVED: the merged --kde D-Bus ScreenCast
+  portal mode, the --portrait flag, the per-interface kernel-
+  driver detach loop and the EBUSY-safe set_configuration()):
+
+    gst-launch-1.0 pipewiresrc fd=.. path=.. ! video/x-raw
+      ! queue max-size-buffers=1 leaky=downstream
+      ! videoconvert ! videoscale ! video/x-raw,format=RGB,...
+      ! fdsink fd=1
+
+  The leaky queue is the host half of the fix: while cast_loop()
+  blocks on the phone's 'K' ACK, pipewiresrc keeps producing; the
+  queue (max-size-buffers=1, leaky=downstream) DROPS the older
+  queued buffers as new ones arrive, so fdsink always emits the
+  freshest desktop frame the moment we are ready to send. No
+  backlog, no stale frames, no latency creep.
+
+STEP 4 — UsbCast.jar VERIFIED (Task 2; the Round 10 design held
+  — and is now PINNED by hostcheck so it cannot regress):
+  - the 40,960-byte payload moves as ONE bulk
+    InputStream.read(buf, 9, 40960) into the pre-allocated
+    40,978-byte byte[] (readN -> in.read([BII) -> the native
+    fills the WHOLE request); NEVER single-byte read() loops for
+    payload data (only the 4-byte "FPJ2" magic scan reads
+    byte-wise, and only while re-syncing)
+  - the blit is DirectGraphics.drawPixels(buf, null, 9, 128, ...) ->
+    gfx_draw_rgb565: one memcpy per row from the reused Java
+    array into the RGB565 framebuffer; zero per-frame allocation
+  - hostcheck pins "usbfast: payload arrives as 2 full-size bulk
+    reads ([BII)" == 2 for the two-frame boot test
+
+STEP 5 — VERIFICATION (tests/run.sh, 314/314 = 311 unit + 3 stack
+  boots; was 309/309 at Round 11; zero regressions):
+  - NEW drip mode in the hostcheck USB mock: a 40,969-byte frame
+    is released 128 bytes per fp_usb_read() call, each call
+    advancing the virtual clock 1 ms — a deterministic replay of
+    the 64-byte bulk wire cadence (the host fp_time_ms()/
+    fp_sleep_ms() mocks share one virtual clock).
+  - usbfast pins: (1) "bulk RX never sleeps while payload streams"
+    — a counter in the host fp_sleep_ms() stub fires when a sleep
+    happens while RX data is queued; must stay 0. COUNTERFACTUAL
+    CHECK DONE: reverting usb_fill() to the Round 11
+    sleep-per-gap code makes exactly this check FAIL (verified
+    before shipping the fix). (2) "mid-frame exit key aborts the
+    payload read" — a RSOFT press armed at drip call 64 (~7 KB
+    into the payload, ~64 ms virtual) must abort the bulk read
+    via the ~16 ms keypad poll: frames == 0, wire == "R Q". This
+    also proves the ACTIVE-phase poll actually fires mid-frame.
+    (3) "drip-mode boot ends cleanly" — fpj2me_boot returns 0.
+  - run.sh ordering bug FIXED: UsbCast.jar is now generated and
+    copied to /tmp/fpj2me/ BEFORE the hostcheck run (the old
+    order left a fresh /tmp without the jar — 9 usbcast checks
+    failed spuriously on a clean sandbox).
+  - Target-config compile sweep: all 15 app sources compile clean
+    against the real fpdoom headers with -DCHIP=1 -DLIBC_SDIO=3
+    (no ARM cross toolchain in this sandbox; the hostcheck build
+    compiles natives.c verbatim).
+  - tools/usbcast_host.py --selftest: ALL OK (header, RGB565
+    encoder, both rotation paths, numpy/pure-python parity).
+
+STEP 6 — ON-PHONE ACCEPTANCE TEST (for the real hardware):
+  1. make LIBC_SDIO=3 CHIP=1 TOOLCHAIN=arm-<prefix>  -> fpj2me.bin
+  2. copy to the microSD, cold-boot into it via sdboot
+  3. tools/usbcast_host.py --kde (or --demo), pick a window
+  4. EXPECT: the fps line on stderr settles at ~12-20 fps with
+     NO "ACK timeout — resending" lines; frame counter is
+     sequential (n, n+1, n+2, ...), never jumping.
+  5. Exit key mid-frame: the phone returns to the launcher within
+     ~20-30 ms of the press, host prints "phone exited (exit
+     key). Bye."
+  If fps is still low but ACKs arrive: check for a mid-loop
+  midp_paint_pump doing heavy repaints (should not happen — no
+  repaint is pending while a frame streams). If "ACK timeout"
+  still appears: the host pipewiresrc queue is growing — confirm
+  the leaky=downstream element is present (gst-launch-1.0 --help
+  or the stderr from step 3).
+
+2026-11-25 (11) COLD-BOOT USB ENUMERATION — fpj2me.bin booted from
+microSD via sdboot NEVER appeared in lsusb/dmesg when plugged into
+Linux (Round 10's pipe only worked when the app itself had been
+loaded over USB by the FDL host). Root cause had TWO independent
+parts, both diagnosed from the OEM firmware (flash.bin) + the leaked
+SC6531E/M Device Specification:
+
+STEP 1 — THE DIAGNOSIS (sources: stock flash.bin XIP-disassembled,
+  cross-checked against the SC6531E DS, both provided by the user):
+
+  (a) usbio.c line 22-24 says it out loud: "not necessary, because
+      USB is already initialized by the bootloader". That is true
+      ONLY for the LIBC_SDIO<3 FDL path — the host loaded us over
+      USB, so BootROM/FDL1 left the UDC powered and armed. entry.c
+      calls usb_init() exclusively inside `#if LIBC_SDIO < 3`
+      (entry.c:171); with LIBC_SDIO=3 (mandatory for sdboot) NOTHING
+      in the image ever touches USB. usb_check_int() polls INTC1
+      raw bit 5 (0x80001004) — polling machinery is fine, it is the
+      bring-up that is missing.
+
+  (b) Even calling usb_init() alone would hang or stay invisible:
+      cold, the SC6531E USB island is POWERED DOWN. Three gates are
+      off: the AHB power island (USB sits on the AHB matrix at
+      0x90000000-0x97FFFFFF, DS 5.2.1), the module control bit, and
+      LDO_USB33 — the analog-die LDO that biases the PHY AND the
+      1.5 k D+ pull-up. No pull-up = no attach = the host's hub
+      sees literally nothing (not even "unknown device").
+
+  (c) THE OEM SEQUENCE (recovered from the phone's own firmware:
+      flash.bin, XIP NOR so file offset == vaddr; UDC cold init at
+      0x29FFA, called from the UDC-service wrappers at 0x2A0AA/
+      0x2A2B2; LDO helper at 0x29B04; ADI helpers 0x6E52/0x6ED2):
+
+        [0x20501080] = 0x10       ; AHB power-enable SET, bit 4 = USB
+        [0x8B000220] |= 0x20      ; GR module-control bit 5
+        <notify + delay 300 ms>   ; island settle (0x2A020: counter
+                                 ; busy-wait of 300 ms units)
+        [0x90000000] |= 2         ; USB_CTRL.SELF_PWR (DS 6.1.4.2.1:
+                                 ; "software should write 1 ... since
+                                 ; our USB device is always self-
+                                 ; powered")
+        [0x90000000] |= 1         ; USB_CTRL.USB_EN
+        EP0 (0x64): max-pkt 8 + INT_CLR 0x3FFF + INT_CTRL |= 1<<8
+                   + buffer-ready bit 28   (0x2A036-0x2A054 + 0x29B2A)
+        EP1 (0xC0), EP2 (0x100), EP3 (0x140), EP4 (0x180) armed with
+                   the same bit vocabulary as fpdoom's usb_init()
+                   (0x29B66/0x29BC6/0x29C0C/0x29C56)
+        LDO_USB_REG0 bit0 = 0     ; 0x29B04(r0=1): adi RMW
+                                 ; 0x8200147C: LDO ON -> D+ pull-up
+                                 ; powered -> THE HOST SEES ATTACH
+      The LDO helper is a plain ADI read-modify-write: r0!=0 clears
+      bit 0 (power on), r0==0 sets bit 0 (power down — used by the
+      charger path at 0xC612 and as the FIRST call of cold init,
+      i.e. a soft-disconnect while reconfiguring).
+
+      Datasheet cross-checks: LDO_USB_REG0 = Glb-reg offset 0x7C,
+      analog die, ARM-side ADI window 0x82001400+ (DS 5.2.6.1/13.1.1
+      register map, 13.1.1.32 bit fields: bit0 LDO_USB_PD 1=pd/0=on,
+      bit1 SHPT_PD, bit8 LP_EN_SW; LDO_USB_REG1 0x80 = voltage,
+      default 0x12 is fine). FIFOs at +0x80000 (6.1.4.1) match
+      usbio.c. Pin_CTRL_REG2 usb_uart1_sel (DS 3.5.2.3) defaults to
+      0 = USB DP/DM stay USB — the stock fw never touches it, and
+      neither do we. The stock fw also never writes Pin_CTRL_REG0
+      USB_PORN (0x402A0000 bit 0) — left at its reset default, so we
+      leave it too.
+
+STEP 2 — fp_usb_init() (src/fp_platform.c, Round 11 section):
+  Idempotent, no fpdoom file touched:
+    1. [0x20501080] = 1<<4 and [0x8B000220] |= 1<<5  (idempotent
+       SET/RMW: safe even under a live FDL session)
+    2. sys_wait_ms(300)  — the stock settle delay
+    3. ADOPT-IF-LIVE: if USB_CTRL.USB_EN reads 1, entry.c's FDL path
+       already armed the controller and the host session is live ->
+       return success WITHOUT touching LDO or endpoints (never
+       reset endpoints under a host).
+    4. cold path: adi_write(0x8200147C, read|1)  — LDO off
+       (soft-disconnect while re-arming, exactly the stock order)
+    5. USB_CTRL |= SELF_PWR, then |= USB_EN
+    6. usb_init()  — fpdoom's proven EP0/EP2/EP3 arming, which is
+       register-for-register the stock sequence (max-pkt 8/64/64,
+       per-EP int enables, INT_CLR 0x3FFF, buffer-ready, EP-enable,
+       TIMEOUT_LMT=15) AND zeroes the 2 KB RX ring
+    7. adi_write(0x8200147C, read & ~1)  — LDO on: D+ pull-up
+       powered, host sees 1782:4d00 and enumerates
+
+STEP 3 — ENUMERATION SERVICE (the second half of the fix):
+  usbio.c pumps EP0 control transfers ONLY from usb_read()/
+  usb_getchar(). A host enumerating while the UI idles (launcher
+  menu, MIDlet event wait) would time out reading descriptors.
+  fp_sleep_ms() now calls fpj_usb_pump() first: a 1-byte
+  NON-BLOCKING drain while the RX ring is empty (usb_read with 0
+  queued bytes services EP0/EP2/EP3 interrupts and returns 0,
+  stealing nothing; when data IS pending the pump stands down —
+  a 1-byte read could steal a queued byte and the reader owns the
+  ring). Coverage: launcher menu loops fp_sleep_ms(10), MIDlet
+  event waits fp_sleep_ms(20), blocked comm:usb reads pump
+  themselves via fp_usb_read.
+
+STEP 4 — CALL SITES:
+  - target_main.c main(): once at boot, right after the banner +
+    event drain — lsusb shows 1782:4d00 immediately, no MIDlet
+    needed.
+  - nat_Connector_open("comm:usb"): lazy, idempotent fallback for
+    any harness that skips target_main; on -1 it throws the
+    MIDP-mandated ConnectionNotFoundException.
+
+STEP 5 — VERIFICATION (tests/run.sh, 309/309):
+  - hostcheck mock fp_usb_init(): counts sequences EXECUTED vs
+    ADOPTED (the fpj_usb_up semantics); fp_usb_mock_reset() makes
+    the device cold again.
+  - usbcold tests: (1) first comm:usb open (via Tst.run33) runs the
+    cold-init exactly once; (2) second open still streams 110 with
+    the sequence count UNCHANGED (adopt, never re-init under a live
+    link); (3) forced -1 -> open throws and the pending exception
+    IS javax/microedition/io/ConnectionNotFoundException (class
+    name checked, not just non-null); (4) next open recovers.
+  - boot_jar.c: fp_usb_init stub (permanent success — the pipe is
+    preloaded synthetic frames).
+  - Target compile check: fp_platform.c + target_main.c compile
+    clean against the real fpdoom headers (round 11 code emits zero
+    new warnings); no ARM toolchain in this sandbox, so the on-phone
+    validation is the lsusb/dmesg test below.
+  - ZERO regressions: 306 unit PASS lines + 3 stack-boot PASS lines,
+    RESULT: ALL PASS (was 300+3 before Round 11).
+
+STEP 6 — ON-PHONE ACCEPTANCE TEST (for the real hardware):
+  1. make LIBC_SDIO=3 CHIP=1 TOOLCHAIN=arm-<prefix>  -> fpj2me.bin
+  2. copy to the microSD, cold-boot the phone into it via sdboot
+     (battery pull first, so the USB island is truly cold)
+  3. plug the micro-USB cable into a Linux box
+  4. EXPECT: `lsusb` lists `ID 1782:4d00`; `dmesg` shows
+     "new full-speed USB device" + "New USB device found, idVendor=1782
+     idProduct=4d00" (enumeration is done by the kernel; the device
+     is vendor-class so no driver binds — that is correct)
+  5. tools/usbcast_host.py --demo then streams exactly as in
+     Round 10 (same udev rule, same FPJ2 protocol).
+  If lsusb still shows nothing: the island power or the LDO write
+  is not landing — check the GR/ADI base (0x8B000220/0x8200147C are
+  SC6531E-layout addresses, correct for CHIP=1).
+
+2026-11-25 (10) USB SCREEN CASTING — the phone as a live 128x160
+LINUX MONITOR (UsbCast.jar + tools/usbcast_host.py). Goal: run a
+lightweight MIDlet inside fpj2me that receives raw RGB565 frames over
+USB and displays them in real time, with ZERO per-pixel math and ZERO
+per-frame allocation in Java bytecode on the 208 MHz ARM926.
+
+STEP 1 — WHAT FPDOOM'S USB LAYER ACTUALLY IS (inspected, not assumed):
+  fpdoom compiles usbio.c into our image (SYS_SRCS in
+  build_sc6531.make) and exposes exactly three primitives:
+    int  usb_read(void *dst, unsigned len, int wait)
+    int  usb_write(const void *src, unsigned len)
+    int  usb_getchar(int wait)
+  The DEVICE side was already configured by the phone's bootloader:
+  vendor-class 0xFF, VID 0x1782 / PID 0x4D00, 64-byte bulk packets,
+  EP OUT 0x02 (phone receives) and EP IN 0x83 (phone transmits), RX
+  side a 2 KB ring in usb_buf. With LIBC_SDIO=3 nothing else in the
+  image touches USB (the libc_server handshake and _debug_msg are
+  compiled out in libc.c), so the pipe belongs to the MIDlet while a
+  StreamConnection holds it. We deliberately NEVER call usb_init():
+  re-running the endpoint init would reset live state under an
+  enumerated host.
+  HOST SIDE: no kernel driver binds to a vendor-class device, so the
+  Linux sender talks to the endpoints directly with libusb (pyusb),
+  NOT /dev/ttyACM* or /dev/ttyUSB* — there is no CDC ACM function.
+  USB permissions: install the udev rule below once, or use sudo.
+
+STEP 2 — THE TRANSPORT, PLUMBED LIKE THE REST OF fpj2me:
+  platform.h gained a 4-call HAL surface; fp_platform.c implements
+  them over usbio (fp_usb_read = one non-blocking drain that also
+  services EP2 interrupts, fp_usb_write = blocking 64-byte-chunked
+  TX, fp_usb_available, fp_usb_reset). hostcheck provides the same
+  surface as a mock FIFO. NO LCD CODE WAS TOUCHED (the Round 7
+  pipeline stays locked).
+  src/natives.c maps it into MIDP:
+    javax.microedition.io.Connector.open("comm:usb")
+      -> StreamConnection stub object (any other URL throws the
+         MIDP-mandated ConnectionNotFoundException; Connector.
+         openInputStream/openOutputStream convenience forms too)
+    sc.openInputStream()  -> java/io/InputStream  (slot 4 = usb mode)
+    sc.openOutputStream() -> java/io/OutputStream (slot 0 = usb mode)
+    OutputStream.write(I)/([B)/([BII) -> the wire (the 1-byte ACK)
+  EXIT-KEY LIVENESS (the "always break out of a USB wait" law): the
+  InputStream carries an abort flag (slot 5); close() sets it and
+  every blocked native read polls it while pumping the frame pump
+  every ~2 ms — so keyPressed(-7) -> in.close() interrupts a read
+  from the INSIDE, UsbCast returns, notifyDestroyed hands control
+  back to the launcher menu. No battery pull, ever. Reads never
+  return a spurious -1: -1 is reserved for close()/link-EOF (a slow
+  host is never mistaken for a dead one).
+  THE FAST BLIT — com.nokia.mid.ui.DirectGraphics.drawPixels:
+    drawPixels(byte[] pixels, null, offset, scanlength, x, y, w, h,
+               0, 565 /*TYPE_USHORT_565_RGB*/)
+  is now a registered native: for the identity manipulation it calls
+  the new gfx_draw_rgb565 (src/midp_graphics.c) — one memcpy per
+  clipped row from the Java byte[] straight into the target's RGB565
+  buffer. 40,960 bytes per frame with no per-pixel math, no
+  allocation, no GC churn (full fidelity too: an exact 0x0000 stays
+  0x0000 — no PX_TRANS remap; a cast frame may legitimately be pure
+  black). fpj2me's documented interpretation of the byte[] overload:
+  `offset` is a BYTE offset (the cast payload starts at buf[9],
+  behind the 9-byte header) and pairs are little-endian — exactly the
+  wire format, so the copy is layout-identical on the ARM926.
+  Other formats/manipulations/non-null masks degrade to silent
+  no-ops per project policy.
+
+STEP 3 — THE FRAME PROTOCOL (self-syncing, ACK-paced):
+  host -> phone, per frame:
+    "FPJ2" | u16le width=128 | u16le height=160 | u8 flags=0
+           | 128*160*2 bytes little-endian RGB565 payload
+  phone -> host:
+    'R' (0x52) once, when UsbCast boots ("ready")
+    'K' (0x4B) after each frame is DISPLAYED (the host waits for it:
+    backpressure paced to exactly what the phone can render)
+    'Q' (0x51) when the MIDlet exits (exit key) — the host stops
+  Mid-stream connects resync trivially: the MIDlet scans byte-by-
+  byte for the "FPJ2" magic and only accepts 128x160/flags=0
+  headers (anything else drops back to the scan). USB NAK
+  backpressure (2 KB ring) means the host physically CANNOT
+  overflow the phone — a frame is either delivered whole or the
+  hardware holds the rest.
+
+STEP 4 — UsbCast.jar (tools/make_usbcast_jar.py, javac-free):
+  UsbCast (MIDlet) + CastScr (Canvas), hand-assembled classfiles in
+  the make_test_jar.py style. CastScr allocates ONCE in <init>: a
+  40,978-byte frame buffer (9 header + 40,960 payload), a mutable
+  Image, its Graphics, and the DirectGraphics handle — then the run
+  loop does only control flow: scan magic, readN(4,5) header,
+  validate 128x160, readN(9,40960) payload, dg.drawPixels(buf,
+  null, 9, 128, 0, 0, 128, 160, 0, 565), repaint() +
+  serviceRepaints(), out.write('K'). paint() draws the status screen
+  ("USB CAST / WAITING FOR USB") until the first frame arrives, then
+  the latest frame via drawImage. keyPressed(-7) = closed=true +
+  in.close() = the guaranteed exit. The jar boots from the launcher
+  menu like any game (copy it into the fpj2me SD folder next to the
+  others; fp_menu.c lists every *.jar in the directory).
+
+STEP 5 — tools/usbcast_host.py (the LINUX sender):
+  python3 + pyusb (sudo pacman -S python-pyusb libusb); numpy used
+  if present (0.05 ms/frame RGB24->RGB565), pure-Python LUT
+  fallback keeps up with the USB ceiling regardless.
+    --demo    animated bars + moving box + FPS counter (link test
+              with zero capture setup)
+    --stdin   raw RGB24 128x160 (or 160x128 + --rotate cw/ccw —
+              rotation via numpy rot90 or a per-pixel strided copy)
+    --fps N   rate cap (default: as fast as the phone ACKs; USB
+              full-speed bulk tops out ~12-20 fps at this size)
+    --device VID:PID override, --no-hello, --selftest (encoder +
+              rotation roundtrips, no hardware needed)
+  Ready-to-run capture one-liners (also in --help):
+    KDE Plasma Wayland (PipeWire):
+      gst-launch-1.0 pipewiresrc ! videoconvert ! videoscale \
+        ! video/x-raw,format=RGB,width=128,height=160 ! fdsink fd=1 \
+        | ./tools/usbcast_host.py --stdin
+    any video file:
+      ffmpeg -i video.mp4 -vf scale=128:160 -pix_fmt rgb24 \
+        -f rawvideo - | ./tools/usbcast_host.py --stdin
+    landscape source rotated into the portrait panel:
+      ffmpeg -i video.mp4 -vf transpose=1,scale=128:160 \
+        -pix_fmt rgb24 -f rawvideo - | ./tools/usbcast_host.py --stdin
+    X11 session:
+      ffmpeg -f x11grab -video_size 1920x1080 -i :0 \
+        -vf scale=128:160 -pix_fmt rgb24 -f rawvideo - \
+        | ./tools/usbcast_host.py --stdin
+  udev rule (one-time, /etc/udev/rules.d/51-fpj2me.rules):
+    SUBSYSTEM=="usb", ATTRS{idVendor}=="1782", \
+    ATTRS{idProduct}=="4d00", MODE="0666"
+  then `sudo udevadm control --reload-rules` and re-plug the phone.
+
+STEP 6 — VERIFICATION (tests/run.sh, 303/303):
+  - run33 (test.jar): Connector.open("http:zz") throws
+    ConnectionNotFoundException through the new io stub chain
+    (caught in bytecode); open("comm:usb") -> StreamConnection ->
+    InputStream/OutputStream; read of mock-fed bytes + 'K' ACK
+    captured on the mock wire.
+  - test_cast_blit: gfx_draw_rgb565 LE-pair exactness, clip
+    row/column cuts, bleed containment, 0x0000 fidelity.
+  - test_usbcast (a): boots UsbCast.jar through the REAL
+    fpj2me_boot with two mock-fed frames then link-EOF: frames==2,
+    acks==2, painted>=2, wire == "RKKQ", and frame-2's payload is
+    pixel-exact on fp_screen.
+  - test_usbcast (b): ONE frame, no EOF, a RSOFT press delivered
+    while a native read is BLOCKED: close() aborts it, wire ==
+    "RKQ", boot returns 0 (the exit-key law, proven).
+  - boot_jar: FPJ_USB_FRAMES=2 boots UsbCast.jar inside the 36 KB
+    stack thread (drawPixels path is stack-flat) — "RKKQ" asserted.
+  - ZERO regressions: all Round-9 checks still pass (300 unit PASS
+    lines now, RESULT: ALL PASS).
+
+2026-11-25 (9) COMPLETE java.lang.Math + EXCEPTION STUBS — BOOTING
+WILD WEST GUNS (on top of (8); jar = Wild West Guns, GloftWWGU
+v1.0.9, CLDC-1.0/MIDP-2.0, 232105 bytes): on-device, launching
+wwg.jar halted at the boot diag overlay with "c: java/lang/inde..."
+(the class line parked on the exception family the game instantiates)
+and "m: java/lang/Math.max" — the (JJ)J overload of Math.max was
+never registered, fell into the graceful-miss no-op (ZEROED return)
+and the boot state machine spun on the garbage. Round 9 closes the
+whole family in one pass instead of waiting for the next freeze:
+  THE MATH SET (src/natives.c, 20 registered overloads): max/min for
+  (II)I (JJ)J (FF)F (DD)D and abs for (I)I (J)J (F)F (D)D — all the
+  max/min carry CLDC 1.1 NaN / ±0.0 semantics (NaN wins,
+  max(+0.0,-0.0)=+0.0, min(+0.0,-0.0)=-0.0 — checked BIT-EXACT by
+  the new tests), abs(INT_MIN)/abs(LONG_MIN) wrap per the JLS; plus
+  sin/cos/tan/sqrt/ceil/floor/toRadians/toDegrees (D)D. NO libm:
+  fpdoom links -nostdlib + -lgcc and the transcendentals are NOT in
+  libgcc, so the trig is ONE pure-C implementation shared with the
+  new arc rasterizer (midp_graphics.c gfx_sincos: quadrant reduction
+  + degree-11 Taylor kernels, < 1e-11 on |r| <= PI/4); sqrt keeps
+  the Newton iterate plus a 1-ULP NUDGE (AM-GM holds in real
+  arithmetic only — the iterate can round a hair UNDER the root and
+  (int)sqrt(16) then truncates to 3; the run30 probe pins this);
+  ceil follows the JLS negative-zero rule (ceil(-0.5) = -0.0).
+  THE EXCEPTION STUBS: <init>()V and <init>(Ljava/lang/String;)V
+  registered on the EXACT classes IndexOutOfBoundsException,
+  ArrayIndexOutOfBoundsException, StringIndexOutOfBounds-,
+  IllegalArgument-, IllegalState-, NullPointer-, Arithmetic-,
+  NumberFormat-, ClassCast- and RuntimeException, so a game's
+  'new IndexOutOfBoundsException("msg")' resolves immediately (and
+  Class.forName finds them via lib_known); getMessage()/toString()
+  keep resolving up the stub chain to the Throwable natives. The
+  super chains were already modeled (stub_super_of) so catch blocks
+  match.
+  PROACTIVE CONSTANT-POOL SCAN of the real wwg.jar (12 class files):
+  every java/*, javax/* and com/nokia/* class, method and field
+  reference diffed against the registry + stub chains — 17 gaps
+  beyond Math, all closed in the same round: Integer.byteValue()B
+  (sign-extended narrowing), new String(char[],off,len) — the
+  char[] sibling of Round 8's byte[] ctor, same handle_rebind flow
+  with StringIndexOutOfBoundsException bounds, Thread.activeCount
+  ()I (= 1, cooperative runtime), Hashtable.remove(Object) (returns
+  the old value, compacts the pair array, preserves order),
+  Canvas/MIDlet <init>()V (the game subclass super() chains —
+  registering them keeps the diag M: line clean of bogus misses),
+  Command(label,type,priority) + Displayable addCommand/
+  removeCommand/setCommandListener (the WWG softkey path: inert
+  but real, label/type/priority stored), Manager.createPlayer
+  (InputStream,String) (the WWG music path, same silent player),
+  and the four Graphics primitives clipRect/drawArc/fillArc/
+  drawRoundRect: clipRect INTERSECTS with the current clip
+  (JSR-118 — the exact opposite of setClip's replace semantics
+  that GLLib's glyph engine depends on), and the arcs are a REAL
+  parametric ellipse rasterizer (midp_graphics.c gfx_arc): MIDP
+  angle convention (0° = 3 o'clock, positive = counter-clockwise
+  on screen), boundary points stepping at <= 0.5 px of rim with
+  sin/cos advanced by the rotation recurrence (6 soft-double
+  multiplies per step, ~1e-12 drift over the <= 8000 steps a
+  screen-sized arc needs), drawArc chaining rim segments, fillArc
+  filling the PIE with center spokes (JSR-118 "pie slice"), a full
+  ±360° sweep degenerating into the complete disk/outline,
+  drawRoundRect = 4 edges + 4 quarter-ellipse corners (arcWidth/
+  arcHeight are the corner-oval DIAMETERS per JSR-118); negative
+  width/height raises IllegalArgumentException exactly like a
+  real MIDP. javax/microedition/lcdui/CommandListener joined
+  known_libs for Class.forName probes.
+  VERIFY: hostcheck 286/286 (+2 stack-boot boots): the C-level Math
+  matrix calls all 20 overloads through the registry with bit-exact
+  expectations (NaN payload, the sign of every zero, INT_MIN/LONG_MIN
+  wraps, sqrt(2) to 1e-9, sin odd, sin(-0.0) = -0.0, ceil/floor
+  fraction rules, toRadians/toDegrees round trips); run25..run32
+  exercise the bytecode marshaling end-to-end (run25: the (JJ)J
+  max/min pair the phone tripped on; run26: sqrt/max(DD)/max(FF)/
+  sin/cos/ceil through d2i/f2i/dcmpl -> 454; run27: new exception
+  ctors + getMessage through the chain -> 27; run28: the
+  interpreter's own array-bounds throw unwinding to a
+  catch(IndexOutOfBoundsException) handler — the FIRST test method
+  carrying a nonzero exception table; run29..run32: isolated
+  one-term probes so a future failure names its exact culprit);
+  the gfx tests rasterize a full-disk fillArc, quadrant pies, rims,
+  rounded corners and clipRect intersections into a 20x20 image
+  and check pixels; Hashtable put/remove round-trips; the char[]
+  String ctor rebinds and raises on bounds. Zero AC1/AC2
+  regressions: every native those jars use is unchanged, and the
+  Round 7 LCD pipeline / fp_platform.c / fpj_lcd.h are untouched
+  (locked).
+  ON-PHONE EXPECTATION: WWG's boot passes the Math.max call that
+  froze it (diag M: line stays empty), and its catch blocks get
+  real exception objects. Any later freeze shows a NEW m: line in
+  the diag overlay — that is the next missing native to model.
+2026-11-25 (8) CLDC 1.1 / JAVA 5 WRAPPER BOXING — THE AC2 SOUND-
+PROMPT FREEZE (on top of (7); jar = Assassin's Creed II, GloftASC2
+v1.1.8, CLDC-1.0/MIDP-2.0, 137038 bytes): on-device Round 7 confirmed
+the display and D-pad fixed and AC2 booting to its SOUND SET ->
+"DO YOU WANT SOUND? (YES/NO)" screen, but SELECT froze there — no
+crash, no red banner. The diag overlay told the whole story: the
+m: line read java/lang/Integer.valueOf. The settings menu boxes its
+selection index; the unmodeled factory fell into the graceful-miss
+path (logged no-op, ZEROED return), valueOf came back null, and the
+downstream dereference froze the state machine — the same silent-
+freeze shape as the getClass() NPE in (3).
+  THE FIX (src/natives.c + tests only — fp_platform.c, fpj_lcd.h and
+  the Round 7 refresh pipeline untouched):
+  - Full wrapper set with a shared payload layout: SLOT 0 = value
+    (Byte/Short stored sign-extended; *Value() truncates on the way
+    out), Long spreads (J) over SLOT 0+1. Every instance carries
+    >= 2 payload words (native_new floor) or >= 4 (the interpreter's
+    'new' opcode floor), so 'new X(v)' and 'X.valueOf(v)' write the
+    same payload and are interchangeable.
+  - Registered per CLDC 1.1 + the Java 5 autoboxing families the
+    jars actually use: valueOf(I/Z/J/B/S/C) AND valueOf(String) for
+    Integer/Long/Boolean (the diag m: line carries no signature, so
+    both overloads are covered), <init> constructors for all six
+    (2009 Gameloft jars are 1.4.2-compiled — explicit 'new Integer'
+    is at least as common as autoboxing), *Value() accessors,
+    instance toString() for every wrapper (Character gets real
+    UTF-8 -> UTF-16 for chars > 0x7F), value-based equals() /
+    hashCode() per J2SE semantics (Hashtable/Vector keyed on boxed
+    values work), and Long.parseLong + Long.toString(J) riding the
+    same formatter.
+  - A CONSTANT-POOL SCAN of the real GloftASC2 jar then pinned the
+    natives AC2 actually calls past the sound prompt, closing the
+    round instead of waiting for the next on-phone freeze:
+    Integer.valueOf(String,int) (the RADIX overload — very likely
+    THE call the diag saw), Integer.toString(int,int) (radix
+    formatter, INT_MIN-safe), Byte.parseByte(String),
+    StringBuffer.append(Z) and append(Object) (appends the
+    object's own toString: wrappers -> their value text), and the
+    String CONSTRUCTORS — new String(), new String(String) and
+    new String(byte[],off,len[,charset]). Those were the deep one:
+    'new String' from bytecode allocates a placeholder T_OBJECT
+    (the 'new' opcode cannot know the length), but every String in
+    this VM is a T_ARR_C char array. New heap.c primitive
+    handle_rebind(): the constructor builds the real array and the
+    CALLER's handle is moved onto it; the placeholder becomes
+    ordinary garbage whose ->handle aims at the array's old number
+    so the sweep recycles that number exactly once. The receiver is
+    pinned across the constructor's allocation (the invoke already
+    popped it into a C local the mark phase cannot see). AC2's
+    GLLib builds every text/IGP string through this path — before
+    it, 'new String(bytes..)' was a no-op leaving a hollow object
+    (empty text everywhere, the next guaranteed freeze).
+  - Boolean.valueOf returns pinned TRUE/FALSE SINGLETONS (J2SE
+    semantics; games do test Boolean identity with ==). A 256-entry
+    Integer -128..127 cache is deliberately NOT modeled: the GC pin
+    stack is only 64 deep (heap.c) and would silently drop pins —
+    value identity for the other wrappers is covered by equals().
+    natives_reset() drops the singleton pins with the other suite-
+    wide pins.
+  LATENT BUG FOUND AND FIXED by the new tests: nat_String_valueOf_I
+  ended with "buf[15] = 0" — position 15 is ALWAYS the last digit
+  the do/while wrote (for every value incl. 0), so String.valueOf(I)
+  / Integer.toString(I) silently DROPPED the final character:
+  String.valueOf(5) -> "", -200 -> "-20". Every int a game formats
+  through it (scores, timers, counters) was wrong. The (J) variant
+  never had the line; the (I) variant now matches it.
+  VERIFY: hostcheck 191/191 (19 new units; Tst run6..run24 hand-
+  assembled in tools/make_test_jar.py): per-wrapper round-trips
+  including NEGATIVES (Integer -1234 / 127 / 128 / 0 / new Integer
+  / valueOf("-99"), Boolean true + new Boolean(false), Long
+  -1234567890123L through the (J) two-slot marshaling, Byte -100,
+  Short -20000, Character 65 + non-ASCII 0x4E2D), toString() of all
+  six wrappers checked as UTF-16 char[] content, equals() true
+  cross-instance and false cross-type (Integer vs Short), and the
+  Boolean singleton identity via if_acmpne; then the AC2 call
+  sites: valueOf("2A",16) -> 42, toString(255,16) -> "ff",
+  parseByte("-100") -> -100, new String(bytes,off,len) exercised
+  twice on one byte[] (length + charAt + a second window) proving
+  the handle rebind end-to-end, and StringBuffer
+  append(Z)+append(Object) -> "truefalse7". The CONSTANT_Long
+  double-slot rule (JVMS 4.4.5) is now exercised end-to-end (the
+  emitter's slot counter AND pool count account for the phantom
+  slot — the first test jar to carry long CP constants).
+  ON-PHONE EXPECTATION: AC2's SOUND SET select advances (YES/NO
+  chosen, game proceeds past the prompt); the text/IGP loader now
+  gets real strings out of new String(bytes,...). Any later freeze
+  shows a NEW m: line in the diag overlay — that is the next
+  missing native to model.
+2026-11-25 (7) HANDLE THE SCREEN EXACTLY LIKE STOCK FPDOOM (real-
+hardware round, on top of (6)): the wrap SURVIVED (6) — adding
+fpj_spi_retire_frame() (the TX_END count-closed gate) did not remove
+the toroidal wrap, it only SHIFTED its phase again (now "YOU WANT TO"
+left / "DO" right, "MISSION FAILED" + "NO / YES" wrapped to the
+bottom edge). That is the proof that the per-frame
+fpj_lcd_gram_reset() register banging ITSELF causes the pixel-count
+mismatch: every gate ORDER — (5) FIFO/BUSY, (6) TX_END — leaves SOME
+phase. Mechanism: a command burst toggles chnl_len / CD / ctl8 / ctl9
+(and parks HLD_EN / RGB565_EN) on the SPI that the LCDC capture
+stream is driving; sys_wait_refresh() cannot fence it because
+lcdc_init() masks LCDC_BASE->irq.en (&= ~1) right after the boot
+frame, so it early-returns while the capture is still running and the
+burst lands mid-stream; the submit then starts a new capture over
+the residue. Meanwhile stock fpdoom/fpmenu drive this exact SPI
+panel with ZERO wrap: MADCTL/CASET/RASET/RAMWR are sent ONCE at boot
+(lcm_init() FORCES page_reset = 0 on SPI panels — syscode.c line
+518), sys_start_refresh() per frame is just clean_dcache() +
+spi_refresh_next() + the LCDC start, and the 20480-word stream
+exactly fills the 128x160 GRAM window, so the write pointer wraps
+modulo 20480 back to (0,0) on its own.
+  THE FIX (fp_platform.c / fpj_lcd.h / target_main.c — still no
+  fpdoom file touched):
+  (1) fpj_lcd_gram_reset() is a DEFAULT NO-OP (page_reset == 0
+      semantics, both buses): the portrait window is installed ONCE
+      at boot by fpj_lcd_apply_portrait() (unchanged — it runs at
+      lcd_appinit(), between lcd_init() and lcdc_init(), while the
+      bus is still in 8-bit command mode, exactly the slot where
+      fpdoom's own lcd_init() programs cmd_init2); fp_lcd_flush()
+      then calls sys_start_refresh() directly, like every stock
+      fpdoom app. The (4)-(6) re-pin machinery survives behind the
+      OPT-IN gram_repin flag: "-- --gram-repin" in config.txt (the
+      "--" separator is the ONLY arg channel — entry.c ERR_EXITs on
+      unknown "-" options; target_main.c main() parses
+      --gram-repin / --gram-repin=1 / gram_repin=1 before the first
+      flush) for a parallel-LCM GC9106-class panel whose page counter
+      genuinely drifts.
+  (2) fpj_lcdc_wait_frame(): the REAL frame-completion gate. Before
+      every sys_start_refresh() (and from fp_lcd_wait()), poll
+      LCDC_BASE->irq.raw & 1 — the RAW end-of-capture bit, which
+      latches regardless of the irq.en mask (en only gates the CPU
+      interrupt; sys_start_refresh() re-sets it per frame so every
+      submitted frame latches it) — then clear it via
+      LCDC_BASE->irq.clr |= 1, bounded by ~50 ms (>10x the worst-case
+      20480-word shift). An armed-flag tracks "submitted, not yet
+      retired" so the first flush (nothing in flight — lcdc_init
+      already waited its own boot frame out) never stalls. This
+      closes the sys_wait_refresh() no-op gap: the LCDC can never be
+      re-armed mid-capture, and fp_screen is only redrawn after the
+      DMA finished reading it.
+  (3) fp_lcd_flush() = fpj_diag_overlay() -> fpj_lcdc_wait_frame()
+      -> fpj_lcd_gram_reset() (no-op) -> sys_start_refresh() — the
+      program fpj_lcd.h fpj_lcd_flush_seq() pins, host-unit-tested.
+  NOT TOUCHED: the boot-time apply_portrait() still runs
+      unconditionally (it is called from sys_init() before main(), so
+      it cannot be flag-dependent — and does not need to be: the
+      window install happens in the panel's 8-bit command state,
+      before any capture exists); mono panels and the letterbox
+      fallback keep their own paths (mono = SKIP; fallback =
+      LCDC_WAIT + submit, no commands).
+  VERIFY: hostcheck 172/172 — 13 lcd-gate units (DEFAULT SPI and LCM
+  programs are exactly LCDC_WAIT,SUBMIT; ZERO per-frame register
+  steps in the default — the (4)/(5)/(6) bug shape pinned as the
+  regression guard; the stream-length == window-area identity
+  (20480 words) that makes the no-re-pin flow land on (0,0);
+  plan-not-applied keeps the wait; mono SKIP; the opt-in gram_repin
+  programs keep TX_END-before-commands / RAMWR-last on SPI and
+  busy-bit on LCM; the flag toggles off->on->off purely; the 544 =
+  4x128+32 signature; the zero-origin window). Target-only files
+  (fp_platform.c / target_main.c) are syntax-checked against the real
+  fpdoom headers (syscode.h) but not compiled into the host check —
+  host behavior unchanged by construction.
+  ON-PHONE EXPECTATION: the whole UI upright and CENTERED — no
+  split at any edge, no toroidal wrap, same refresh flow as fpmenu's
+  own menu on this panel. If a wrap should ever remain, test the
+  one-time window install alone with "-- --gram-repin" (opt-in) as
+  the A/B experiment: default (no re-pin) vs opt-in (re-pin) must
+  differ only in the per-frame commands.
+  CONFIG: sdcard/config.txt documents the flag; the shipped menu
+  line stays DEFAULT (no re-pin):
+    |Java Games| $fpj2me --dir games/fpj2me
+  and the opt-in variant is:
+    |Java Games| $fpj2me --dir games/fpj2me -- --gram-repin
+2026-11-25 (6) CONSTANT (dx=32,dy=4) = 544-WORD TOROIDAL WRAP FIXED
+(real-hardware round, on top of (5)): the D-pad was fixed, the image
+upright, but every frame still wrapped by EXACTLY 544 words --
+"MISSION FAILED" / "DO YOU WANT TO RESTART?" split 32 px from the
+right edge ("MISSION FAILE" / "DO YOU WANT" at the right, "D" /
+"TO" wrapped to the far left), the bottom "NO / YES" softkey bar
+split 4 rows across the bottom and top edges. 4 rows x 128 px +
+32 px = 544 words = 1,088 bytes, CONSTANT across frames within a
+boot, zero pixels lost -- a pure stream-phase shift, not a window
+offset and not drift.
+  AUDIT (both hypotheses from the bug report checked first):
+  - CASET/RASET values: the plan emits CASET 0x2A = 0,0,0,127 and
+    RASET 0x2B = 0,0,0,159 with xoff/yoff 0/0 (the itel-family tables
+    in fpdoom's lcd_config.h are PLAIN 128x160: no +2/+1, and the
+    only override is the documented -DFPJ_LCD_GRAM_XOFF/YOFF for
+    132x162 glass, at most 2/1 -- never 32). A (32,4) phase from the
+    window would need CASET x_start=32 / RASET y_start=4: pinned
+    as a host unit that the plan never emits them. fpdoom itself
+    resets NOTHING per frame on SPI panels (syscode.c: page_reset=0
+    is forced in lcm_init for every SPI LCD; only LCM GC9106/09 get
+    a bare 0x2C), so sys_start_refresh()/spi_refresh_next() prepend
+    no RAMWR and re-pin no window -- the app-side re-pin is the only
+    window setter, and it was correctly ordered (0x2C last).
+  ROOT CAUSE (the stream side): the (5) gate was "SPI TX FIFO
+  real-empty + not busy". That is NOT "frame done": the pixel stream
+  is a COUNT-ARMED transfer (spi_refresh_next sets tx_len = w1*h1 =
+  20480 words and triggers; the LCDC capture engine feeds the SPI TX
+  FIFO at AHB speed while the SPI drains at SPI-clock speed). At the
+  end of a frame the shifter is idle-STARVED waiting for the last
+  words while the pipeline (the LCDC capture FIFO, ~512 = 4x128
+  words, plus the SPI TX FIFO, ~32 words) still owes the frame TAIL:
+  BOTH status flags read idle exactly then. The re-pin fired into
+  that gap: each 8-bit command byte re-wrote tx_len=1 on the
+  still-open count, and the 544 stranded tail words clocked out
+  around the freshly latched RAMWR as uncounted DATA. Pixel (0,0)
+  landed 544 words deep in the GRAM window every frame; the panel
+  wrapped its 20480-word stream cleanly inside the window, so the
+  shift was toroidal, constant (RAMWR re-parks the pointer each
+  frame -> the phase is exactly the stranded tail, never growing)
+  and lost nothing (the tail is real frame data, merely late).
+  512 + 32 = 544 decomposes the measured dy=4 rows and dx=32 px
+  exactly. The stock fpmenu flow never sees this because it never
+  interleaves commands with the stream: its count runs cleanly to
+  20480 every frame.
+  FIX (fp_platform.c + fpj_lcd.h, still no fpdoom file touched):
+  - fpj_spi_retire_frame(): the per-flush gate is now the SPI TX_END
+    TRANSFER-COMPLETION IRQ (int_raw bit 8 -- the same IRQ fpdoom's
+    own spi_wait_tx trusts after every command byte). It cannot
+    latch until the armed 20480-word count has fully SHIFTED, which
+    cannot happen until the LCDC has pushed every word it owes:
+    waiting for it drains shifter + SPI TX FIFO + LCDC capture
+    pipeline to the last bit. FIFO real-empty + not-busy follow as a
+    formality, then the flag is retired (self-cleaning: our command
+    bytes consume their own TX_END inside fpj_spi_send8, so the only
+    thing that sets the flag again is the NEXT frame's completion).
+    Bounded by a 150 ms timeout so a never-closing armed count (e.g.
+    a boot refresh that pushed zero words before the img layer was
+    configured) cannot hang a flush; real frames retire in ~10-30 ms.
+  - fpj_lcd_gram_reset() SPI path: sys_wait_refresh() (LCDC read
+    side; a no-op while lcdc_init keeps the frame IRQ masked) ->
+    fpj_spi_retire_frame() (count CLOSED) -> CASET/RASET/RAMWR.
+    Between 0x2C and pixel (0,0) of the submitted DMA there is
+    provably NOTHING. The LCM path keeps the DBI busy-bit drain
+    (the parallel bus busy bit tracks its FIFO + shifter, so it
+    stays set until the tail has gone out on the wire).
+  - fpj_lcd_apply_portrait() keeps the plain bus-idle gate: it runs
+    from lcd_appinit() BEFORE lcdc_init(), so no frame transfer has
+    been armed yet and FIFO+BUSY is exact there.
+  - fpj_lcd.h fpj_lcd_flush_seq(): the gate ORDER is now a pure,
+    host-unit-tested policy (SPI: LCDC_IRQ, TX_END, BUS_IDLE, CASET,
+    RASET, RAMWR, SUBMIT -- TX_END strictly before every command
+    byte, RAMWR strictly last before the submit; LCM drops TX_END;
+    unapplied/mono = single SKIP).
+  - SPI_FIFO_RST audit: fpdoom never writes the fifo_rst register on
+    ANY chip variant (grep over fpdoom + ums9117), and after TX_END
+    + TXF_REAL_EMPTY + !BUSY the FIFO contains zero words by
+    construction -- a reset pulse would add no correctness, only
+    risk on an undocumented register. Not pulsed, by design.
+  - CS/glitch question: 0x2C is NOT sent in the armed pixel mode.
+    Commands go out in the parked lcd_init command state (HLD_EN /
+    RGB565_EN cleared, 8-bit words, manual CD) -- the state that
+    provably latched MADCTL/CASET/RASET at boot -- and the CS gap
+    between 0x2C and the first DMA word is the same gap every stock
+    fpdoom app has between its boot-time RAMWR and its first frame
+    (fpmenu displays correctly through it), so it is proven harmless
+    on this panel.
+  VERIFY: hostcheck 169/169 -- 10 new units (the exact SPI gate
+  order with TX_END at index 1 and RAMWR last; the (5) bug order
+  pinned as a no-TX_END regression demo; the program stateless
+  across flushes; the LCM order; SKIP for unapplied/mono; the 544 =
+  4x128+32 = 1088-byte signature; the zero-origin window pin). A/B
+  boot rig on the real ac1j2me.jar vs the SHIPPED (5) source tree:
+  identical 43-milestone class/stage trace (26 classes + 17 stages),
+  20/20 sampled PPM frames pixel-identical -- and by construction:
+  the rig compiles only the VM sources, which are byte-identical to
+  (5) (diff vs the shipped zip: only fp_platform.c, fpj_lcd.h,
+  hostcheck.c changed; no rig TU includes them). boot_jar 36KB-stack
+  boots unchanged. ON-PHONE EXPECTATION: the frame pinned to the
+  physical glass at all four edges -- "MISSION FAILED" and "DO YOU
+  WANT TO RESTART?" intact on one line, the "NO / YES" bar whole at
+  the bottom, dx = 0, dy = 0.
+2026-11-25 (5) TOROIDAL WRAP + LANDSCAPE D-PAD FIXED (real-hardware
+round, on top of (4)): the panel was upright 128x160 and the split
+black bar was gone, but (a) the frame's (0,0) landed ~32px right /
+~16 rows down INSIDE the GRAM window — no pixels lost, everything
+wrapped toroidally ("ACRE" on the far left edge, "FIRST TARGET IN"
+continuing on the right; the top line "YOUR MASTER: ALTAIR," on the
+bottom row) — and (b) the D-pad still sent 90-degree-rotated
+landscape directions (physical UP -> J2ME LEFT, DOWN -> RIGHT, LEFT
+-> DOWN, RIGHT -> UP) while CENTER and both soft keys were correct.
+  BUG (a) ROOT CAUSE: the per-frame CASET/RASET/RAMWR re-pin of (4)
+was gated on sys_wait_refresh() alone — which only tracks the LCDC
+frame IRQ, EARLY-RETURNS while that IRQ is masked (lcdc_init masks
+it right after the boot refresh), and can fire while the panel bus
+is still retiring the frame tail (LCDC done != SPI shifter drained /
+LCM FIFO empty). fpdoom's sys_start_refresh()/spi_refresh_next()
+reset NOTHING themselves on the itel SPI panels (page_reset is 0 —
+verified in syscode.c: only LCM GC9106/09 get a bare 0x2C), so the
+app-side re-pin was the ONLY thing parking the GRAM write pointer —
+and command bytes clocked into a live stream are eaten as pixel
+data. The panel then wraps its own 20480-word stream cleanly (the
+area matches), leaving a STABLE (dx,dy) phase: exactly the observed
+no-pixels-lost toroidal shift. On the SPI bus there is a second
+trap: after lcdc_init, spi_refresh_init() has set SPI_TX_HLD_EN
+(CS held across the whole DMA burst) and RGB565_EN — manual 8-bit
+command words sent in that state are not the per-word CS-framed
+transfers the panel latched at boot.
+  BUG (a) FIX (fp_platform.c, still no fpdoom file touched):
+  (PARTIALLY SUPERSEDED 2026-11-25 (6): this drain let the commands
+  LAND (upright, stable) but its flags pass while the frame transfer's
+  word COUNT is still open — the stranded 544-word tail kept the
+  constant (dx=32,dy=4) wrap; (6) added the TX_END retire gate.)
+  - fpj_lcd_bus_idle(): the HARDWARE drain — SPI: TXF_REAL_EMPTY +
+    !BUSY, then retire any latched TX_END; LCM: busy bit clear.
+    Every command burst (fpj_lcd_apply_portrait AND the per-flush
+    fpj_lcd_gram_reset) now waits for the silicon, not the IRQ:
+    sys_wait_refresh() (LCDC DMA stopped reading fp_screen), then
+    fpj_lcd_bus_idle() (bus quiet), THEN 0x2A/0x2B/0x2C — 0x2C last,
+    immediately before the 20480-pixel submit, so pixel (0,0) of
+    fp_screen always clocks out onto a write pointer parked at the
+    window origin (0,0): zero horizontal wrap, zero vertical wrap.
+  - fpj_lcd_cmd() SPI path parks the pixel-stream state for the
+    whole burst: HLD_EN + RGB565_EN cleared (the exact state
+    lcd_init's own MADCTL/CASET/RASET executed in — the state that
+    provably worked at boot), 8-bit words with manual CD, then the
+    saved ctl7 restored so the coming LCDC DMA streams unchanged.
+  - fpj_spi_send8() clears TX_END BEFORE triggering (the 20480-word
+    frame transfer leaves TX_END latched with nobody to consume it —
+    a stale flag turned the END wait into a no-op), keeping the
+    per-byte BUSY/EMPTY sync honest.
+  BUG (b) ROOT CAUSE: fpdoom packs TWO rotations into
+  sys_data.rotate (syscode.h: "rotate = key << 4 | screen") — and
+  entry.c's --rotate parser sets key = scr when one value is given,
+  so fpmenu's stock "$@ = $@ --rotate 3" leaves rotate = 0x33.
+  syscomm.c sys_getkeymap() remaps KEYPAD_UP/DOWN/LEFT/RIGHT plus
+  the digit grid through num_turn[rotate>>4&3] BEFORE fpj2me's
+  rawmap translates the codes — 90-degree-rotated D-pad. CENTER,
+  LSOFT and RSOFT are not in num_turn's domain, which is exactly
+  why the soft keys were already correct.
+  BUG (b) FIX: src/fpj_key.h (new, pure + host-unit-tested like
+  fpj_lcd.h): fpj_key_rotate() clears ONLY the keypad bits 4..5
+  (screen bits 0..1 were already consumed by lcd_init/the portrait
+  plan; unused bits pass through), the shared FPJ_RAWMAP table, and
+  fpj_key_xlate() — the full chain raw -> num_turn -> rawmap -> KP_*
+  replicated from syscomm.c so the host check pins it 1:1.
+  keytrn_init() (fp_platform.c) applies fpj_key_rotate() before
+  sys_getkeymap(): physical UP = Canvas UP (-1), DOWN (-2), LEFT
+  (-3), RIGHT (-4), CENTER/OK = FIRE (-5), LSOFT = SOFT1 (-6),
+  RSOFT = SOFT2 (-7). Non-portrait fallback panels keep fpdoom's
+  rotation so keys match the sideways letterbox.
+  VERIFY: hostcheck 159/159 — 25 new units (fpj_key_rotate bit
+  surgery incl. screen-bit pass-through and unused bits; the four
+  rotate-3 bug-demo directions PINNED as regressions; the four
+  fixed portrait directions; never-rotated CENTER/DIAL/soft keys;
+  digit-grid rotation; the full MIDP -1..-7 contract; unmapped raw
+  -> KP_NONE). boot_jar 36KB-stack boots unchanged; boot_ac1 A/B
+  against the (4) source tree on the real ac1j2me.jar: identical
+  43-milestone class/stage trace, identical key delivery, and 20/20
+  sampled PPM frames pixel-identical — zero regression (the change
+  is target-only + the pure header). ON-PHONE EXPECTATION: the
+  frame pinned to the physical glass (no wrap at any edge) and the
+  D-pad upright in every menu and in-game.
+2026-11-25 (4) LCD SCANOUT FIXED: fpj2me now switches the panel to
+NATIVE 128x160 VERTICAL PORTRAIT and kills the split-screen wrap
+(the "S | DO YO / OUND SET | U WANT SOUND?" shear).
+  THE HARDWARE BUG (two stacked symptoms, one root cause): fpdoom
+  boots the LCD through its shared landscape configuration — most
+  commonly fpmenu's stock config.txt line "$@ = $@ --rotate 3"
+  (entry.c --rotate -> syscode.c lcd_init XORs MADCTL with
+  rtab[3]=0x60, MV goes set, w/h swap) — leaving the panel scanning
+  160x128 LANDSCAPE: MADCTL 0x36 with MV, CASET 0x2A = 0..159, RASET
+  0x2B = 0..127. fpj2me pushed its 128x160 PORTRAIT framebuffer
+  (pitch 128 = 256 bytes/row) into that grid:
+  (a) STRIDE MISMATCH: the panel's RAMWR fill runs 160 addresses per
+      line while our rows are 128 pixels — every row shears by 32
+      pixels, the image wraps around the screen edge, and the DMA
+      window (lcd_appinit mis-clamped w2/h2 to 128x128) never equalled
+      the GRAM window (160x128 = 20480), so the write pointer ended
+      mid-window and the split black bar WANDERED boot-to-boot and
+      frame-to-frame. (The classic GRAM address-window vs DMA
+      transfer-length mismatch.)
+  (b) WRONG ORIENTATION: MADCTL MV transposes the address grid onto
+      the glass, so the portrait J2ME UI rendered sideways.
+  THE FIX (three pieces, all app-side — no fpdoom file is touched;
+  the app is statically linked with fpdoom's system objects, so the
+  LCM/SPI register recipes are replicated 1:1 from syscode.c /
+  lcd_spi.h into fp_platform.c):
+  (1) src/fpj_lcd.h — a PURE plan (host-unit-tested): undo fpdoom's
+      rotate XOR on sys_data.mac to recover the panel's NATIVE
+      portrait MADCTL (the OEM orientation — upright text, the RGB
+      bit and mirror polarity preserved verbatim; landscape-native
+      tables get MV cleared + MY/MX swapped), un-swap w1/h1, and
+      emit CASET 0..127 / RASET 0..159 with the panel's GRAM offsets
+      (FPJ_LCD_GRAM_XOFF/YOFF, default 0 — verified against every
+      128x160 itel/ST7735/GC9106 entry in fpdoom's lcd_config.h; all
+      are plain 128x160 with no +2/+1 offset).
+  (2) fpj_lcd_apply_portrait() (fp_platform.c, called from
+      lcd_appinit — fpdoom's hook BETWEEN lcd_init and lcdc_init,
+      while the bus still sits in 8-bit command mode): sends
+      MADCTL(0x36)/CASET(0x2A)/RASET(0x2B)/RAMWR(0x2C) on BOTH buses
+      (SPI: the lcd_spi.h byte recipe with CD-bit + channel-length
+      save/restore; parallel DBI: lcm_set_mode(1)/lcm_send through
+      the 0x60000000|cs<<26 FIFO window), then patches sys_data
+      BEFORE lcdc_init reads it: w1/h1 = 128x160 (LCDC
+      disp_size/lcm_size AND spi_refresh_next()'s pixel count =
+      exactly 128*160 = 20480 pixels = 40,960 bytes), w2/h2 = 128x160
+      (img.size_xy == fp_screen 1:1, pitch FP_LCD_W). Window ==
+      framebuffer == DMA == GRAM area: the write pointer wraps to
+      (0,0) at every frame end — the invariant fpdoom's own
+      full-screen apps maintain.
+  (3) fpj_lcd_gram_reset() in fp_lcd_flush(): BEFORE every DMA submit
+      (after the diag overlay stamps its strip, after any partial /
+      status draw) the window is re-pinned: sys_wait_refresh() (the
+      previous DMA fully retires), then CASET/RASET/RAMWR again.
+      Any pointer residue — a short frame, a half-composed flush, a
+      GC9106-class buggy page counter — is wiped every frame; the
+      plan is a pure function so the re-pin itself cannot drift.
+  NOT TOUCHED BY DESIGN: monochrome panels and --mac overrides
+  (sys_data.mac & 0x100) and non-128x160 panels (240x320 etc.) keep
+  the old letterbox clamp. (SUPERSEDED 2026-11-25 (5): this entry's
+  original "the keypad needs no rotation" claim was WRONG on real
+  hardware — fpdoom's sys_getkeymap() rotates the raw codes through
+  the KEYPAD bits of sys_data.rotate before our table sees them; see
+  the (5) entry and src/fpj_key.h.) fpmenu/Doom are
+  unaffected (each fpdoom app re-initializes the whole panel in its
+  own sys_init — fpj2me's portrait state dies with the process).
+  fp_menu's footer now prints the real patched panel size (128x160).
+  VERIFY: hostcheck 134/134 — 20 new units (fpj_lcd_plan: the exact
+  it2163 rotate-3 landscape state, rotate-1/rotate-2/native-0,
+  GC9106 RGB-bit preservation, GRAM offsets +2/+1, mono/240x320
+  fallbacks, stateless re-pin stability; fp_screen = 40,960 bytes
+  exactly, 256-byte row stride, row-major fill addressing with exact
+  bounds, flush leaves the frame intact). boot_jar A/B on the real
+  ac1j2me.jar (36 KB stack, 75 s diag rig, PPM screenshots): stage
+  and class sequences IDENTICAL to the WORKINGAC1 baseline, same
+  189-frame paint progress, zero missing natives, zero panics —
+  the change is target-only (fp_platform.c/target_main.c are not
+  compiled into the host check), so host behavior is unchanged by
+  construction. ON-PHONE EXPECTATION: the whole UI (launcher menu,
+  banners, splash, "DO YOU WANT SOUND?" prompt, game) upright in
+  native portrait with the keypad below the screen, no black bar,
+  no wrap, no sideways rendering. If your module letterboxes by
+  2/1 px (132x162 glass), build with -DFPJ_LCD_GRAM_XOFF=2
+  -DFPJ_LCD_GRAM_YOFF=1.
+2026-11-25 (3) AC1 END-TO-END: the "350-second blink" was an INVISIBLE
+MENU — four JSR-118 conformance bugs in graphics/input, found by
+driving the real jar on a screenshot + key-injection host rig.
+  THE MYSTERY: after the loading bar the phone sat on a black screen
+  with a "blinking Gameloft G logo in the bottom-left corner" for 350+
+  seconds; mashing the keypad eventually broke into a menu with
+  corrupted text ("LLLLL...", "AA"/"AAA" softkey boxes). The VM was
+  healthy the whole time (v= climbing at ~215k ops/s, p= at ~10 fps).
+  Disassembly of f.paint's state switch settled it: the screen after
+  the load is state 19 = P() = "DO YOU WANT SOUND?" with YES/NO
+  softkeys. THE GAME WAS NEVER STUCK — the prompt was INVISIBLE, and
+  key-spam answered it (any of SOFT1/FIRE/'4' = YES, SOFT2 = NO).
+  (1) setClip INTERSECTED the previous clip; JSR-118 says it REPLACES
+      it. GLLib's font engine draws every glyph as setClip(cell) +
+      drawImage(sheet, x-off, y-off): the 2nd..Nth glyph's clip
+      intersected the 1st glyph's cell to EMPTY, so ONLY THE FIRST
+      GLYPH of every drawString ever rasterized. The lone orange 'Y'
+      of "YES" at the softkey strip WAS the "blinking Gameloft G";
+      "LLLLL"/"AA" were first-glyphs of menu strings. FIX: gfx_clip
+      replaces the clip (clamped to the destination bounds, still in
+      translated coordinates). clipRect() is the intersecting API.
+  (2) setColor(0)+fillRect produced the PX_TRANSP color-key: GLLib
+      clears its 136x168 off-screen black before blitting it over the
+      screen, and a "transparent" clear made the blit COMPOSITE over
+      the stale frame instead of replacing it — copyright text bled
+      through the sound prompt, layers accumulated. FIX:
+      gfx_color_rgb nudges pure black to PX_BLACK (0x0001) exactly
+      like the PNG decoder's pack565(); drawRGB does the same.
+  (3) Mutable images must start WHITE — JSR-118: "Mutable images are
+      created as blank images containing only white pixels". They
+      were memset to 0 = fully transparent. FIX: image_create fills
+      0xFFFF. (Verified against the spec text, docs.oracle.com.)
+  (4) THE DEAD SOFT KEYS: the input event queue stored MIDP keycodes
+      in a u8 — SOFT1(-6) arrived as keyPressed(250) and the game's
+      keycode->bit table mapped it to bit 0. Digits (48..57) survived
+      the truncation, which is why keypad spam "worked" while the
+      soft keys the prompt actually needed were dead. FIX: the queue
+      entry keeps the full int (midp_input.c evq).
+  (5) THE PHONE FPS: Thread.yield() was a no-op, but GLLib's frame
+      limiter is "while (now-start < 100) Thread.yield();" — paint and
+      input delivery depended on the interpreter's 2^18-dispatch hook,
+      which at the phone's ~215k dispatches/s fires ~1.2x/SECOND (the
+      splash read as ~1 fps with the VM running hot). yield now calls
+      midp_paint_pump() (in_pump/in_deliver re-entrancy guards): the
+      game's own 100 ms limiter paces painting. Host rig: paints
+      track the limiter exactly (~10/s).
+  (6) LAST AC1 NATIVES: Sound.init([BI)V (f.b(I)V re-arms the Sound
+      with aF[i] before every play — the M: line the 6th-row wrap
+      exposed), Graphics.fillTriangle(IIIIII)V (the IGP painter's
+      panel/button fills — new scanline rasterizer in
+      midp_graphics.c), RecordStore.getRecord(I[BI)I (the savegame
+      loader's copy-into-buffer overload, with the MIDP exceptions),
+      and a REAL System.out/.err object (GLLib's font engine printlns
+      on its decode-error path; a null there NPEs a glyph-sheet build
+      the game would otherwise survive).
+  VERIFY: hostcheck 115/115 — 11 new units (setClip-REPLACE glyph
+  cells, opaque-black fill + blit-replaces-target, white mutable
+  init, fillTriangle rasterize + degenerate, getRecord-into at
+  offset + length, System.out/err distinct stubs, println(String)
+  registered, Sound.init([BI)V, Thread.yield entry; the M1 smoke
+  expectation updated to OPAQUE black 0x0001). boot_jar on the real
+  ac1andrew.jar + its sibling .jad inside the 36 KB-stack thread:
+  130 s, ZERO missing natives, no panic, RMS save written. The full
+  scripted flow (YES -> PRESS 5 -> EASY -> intro -> GAMEPLAY)
+  renders every screen clean on the host: sound question with
+  YES/NO, ASSASSIN'S CREED title with PRESS 5, EASY/NORMAL/HARD
+  difficulty select, scrolling story text, and animated rooftop
+  gameplay with the dialogue overlay. On the phone: answer YES or NO
+  at the sound prompt — soft keys and the D-pad now reach the game.
+2026-11-25 (2) AC1 SPLASH SLOW-MOTION FIXED: 0.47 FPS -> healthy
+loop (Nokia Sound state + interpreter hot path + diag flush)
+  DIAG READINGS THAT NAMED IT (real i2163, games/fpj2me/diag):
+  t=62: gc=5 c=29 v=6368k hf=980k k=1 p=26 lp=1 C:java/lang/Stri
+         M:com/nokia/mid/ (clipped at the 16-char screen edge)
+  t=94: v=10458k (+4.09M bytecodes / 32 s = ~128k ops/s), p=41
+         (+15 paints / 32 s = ~2.1 s/frame)
+  The VM was healthy (v growing, no OOM, no deadlock) — three separate
+  target-side bottlenecks stacked up:
+  (1) Nokia Sound.getState() == 0 == SOUND_PLAYING (THE stall).
+      com/nokia/mid/sound/Sound.<init>([BI)V and .setGain(I)V were
+      hitting the graceful-miss no-op, which returns 0. In the Nokia
+      Sound API 0 is SOUND_PLAYING, so GLLib's splash state machine
+      waited out a FULL audio timeout per transition. The API's
+      SOUND_STOPPED is 1: nat_Sound_getState now returns 1 always,
+      and the WHOLE Sound surface is modeled (both <init> forms,
+      init/play/stop/release/resume, setGain/getGain round-tripped
+      through the receiver's slot 1, setSoundListener) plus
+      com/nokia/mid/ui/DeviceControl (setLights/startVibra/stopVibra/
+      flashLights). Nothing in com/nokia/mid/ falls to the no-op
+      fallback anymore — boot_jar on the real ac1j2me.jar confirms
+      ZERO missing-native lines (baseline printed the two above).
+  (2) EVERY getfield/putfield/getstatic/putstatic and invoke re-did
+      its whole name resolution PER EXECUTION: class_load (a LINEAR
+      registry walk with strcmps) + cp_utf8 + find_field/resolve_ref
+      + resolve_virtual up the superclass chain. At GLLib's
+      per-pixel loop density that dominated the ~1600 cycles per
+      bytecode the diag measured. FIX: per-CLASS cp resolution
+      cache (JMethod.cp_cache, allocated in parse_one, zeroed by
+      meta_alloc, dies with the classes on heap_vm_reset). Field
+      ops park the JField* (or CPC_MISS1/2 sentinels for unmodeled
+      library fields); invokes park an InvokeSite {m, rc, kind} —
+      a monomorphic inline cache keyed on the receiver's runtime
+      class; kind-mismatched or polymorphic sites re-resolve and
+      overwrite. invokestatic's JVMS-5.5 clinit also moved into the
+      UNCACHED first execution (it used to class_load + run_clinit
+      on every call). MEASURED (host x86 -O1, same jar, same menu
+      state f.c=19, 40 s rig with a v-delta sampler): 22.2M ->
+      103.3M bytecodes/s = 4.7x; on the ARM9 the removed strcmp
+      walks are relatively heavier (slow PSRAM), so expect at least
+      that factor in the v= rate. iaload/iastore/iadd/imul/if_icmplt
+      themselves were already single load/store+branch sequences
+      (ARR_CHECK bounds test only) — nothing to strip there.
+  (3) THE DIAG OVERLAY FLUSHED THE LCD ITSELF. fpj_diag_overlay()
+      ended in fp_lcd_flush() and was called from midp_paint_pump()
+      -> fpj_io_pump() — i.e. from INSIDE fread during SD reads: a
+      second LCD DMA per 500 ms tick AND a refresh of a half-
+      composed game frame. FIX: the overlay no longer flushes and is
+      no longer pumped from sleep/io; fp_lcd_flush() (fp_platform.c,
+      mirrored by the host stubs) renders the strip right before the
+      REAL sys_start_refresh — exactly one refresh per frame, fully
+      composed. Graphics natives audited alongside: drawRGB/
+      createRGBImage/getRGB are single-pass shift conversions with
+      no intermediate buffers and no hidden flushes; the only flush
+      points remain deliver_repaint() and GameCanvas.flush(), both
+      game-driven.
+  (4) M: NO LONGER CLIPS AT THE SCREEN EDGE: the full
+      "Class.method" wraps onto a 6th strip row (the old 14-char
+      clip showed only "com/nokia/mid/" and hid the method name —
+      exactly the detail that identifies a stall like Sound.getState).
+  VERIFY: 13 new hostcheck units (M: wrap + flush-rendered strip,
+      Sound.getState==1 + full surface + exact-signature lookup,
+      cp_cache re-execution identity) — 98/98 PASS. boot_jar on
+      ac1j2me.jar (36 KB stack): zero missing natives, sibling .jad
+      loads (MIDlet: GLoftASCR), RMS save written, state machine
+      reaches the menu (f.c=19) and the interpreter sustains 4.7x
+      the bytecode rate. On-phone expectations: v= in the hundreds
+      of k/s to M/s range, p= climbing at the game's intended frame
+      rate instead of ~0.47 FPS, M: empty.
+2026-11-25 AC1 NPE-LOOP AFTER THE UBISOFT SPLASH FIXED: JAD + IGP
+property fallbacks in MIDlet.getAppProperty (natives.c)
+  SYMPTOM: on the phone (and reproduced with the host rig) AC1 drew
+  the Gameloft and Ubisoft splashes, then stalled forever and keys
+  did nothing. The rig (tests/boot_jar + the real ac1j2me.jar +
+  timeout) printed the cause raw: "invokevirtual on null:
+  toUpperCase (in a)" — GLLib's string helper NPEs on the null
+  returned by getAppProperty for its IGP/carrier promo keys, and the
+  game catches that NPE in a tight retry loop that never exits.
+  Standalone Gameloft jars ship no JAD, so those keys exist in
+  NEITHER a .jad NOR the jar's MANIFEST.MF.
+  FIX (the full MIDP-2.0 property chain, three layers):
+  (1) SIBLING .JAD LOADING. jad_load_sibling() (jar.c) reads
+      <jar_basename>.jad sitting next to the booted .jar (".jar" ->
+      ".jad", case-insensitive; FPJ_SD_ROOT prefix honored so host
+      and target see the same file). fpj2me_boot() stages it into
+      the new fpj_jad[] RAM buffer right after the manifest, and
+      MIDlet-1 is now taken from the .jad FIRST (fallback:
+      MANIFEST.MF). Both are wiped in fpj2me_shutdown().
+  (2) RFC-822-AWARE LOOKUP. prop_lookup() (natives.c) walks "Key:
+      Value" headers with CRLF or LF endings, case-insensitive keys,
+      left/right value trimming, and continuation lines (a physical
+      line starting with SP/TAB folds into the previous logical
+      line; the CR/LF fold separators are dropped when the value is
+      copied out). Lookup order: fpj_jad first, then fpj_manifest —
+      the .jad overrides the jar per the MIDP-2.0 spec. On-device
+      this costs ZERO extra SD I/O after boot.
+  (3) GAMELOFT IGP/CARRIER FALLBACKS. fpj_app_property() returns
+      clean non-null defaults when a key is absent from BOTH files,
+      so GLLib's unconditional trim()/toUpperCase() cannot NPE:
+        URL-TEMPLATE-GAME / URL-OPERATOR -> "http://localhost/"
+        URL-PT                          -> "0"
+        any "IGP-*" or "URL-*" key      -> "" (empty string)
+      Genuinely unknown keys still return null — standard MIDP
+      "unsupported feature" semantics stay intact for every other
+      midlet.
+  VERIFY: 14 new hostcheck units (run.sh plants a sibling game.jad:
+  .jad-over-manifest override, manifest fallback when absent from
+  the .jad, case-insensitive keys, RFC-822 unfolding across a CRLF+LF
+  mix, present-but-empty values, all four fallback rules,
+  unknown-key null, jad_load_sibling found/absent, shutdown wipes
+  both buffers) — 85/85 PASS. boot_jar on the REAL ac1j2me.jar
+  (36 KB stack): BEFORE: "invokevirtual on null: toUpperCase" + 4
+  NPEs, class loading dead-ends in the catch loop, timeout kill.
+  AFTER: 0 NPEs, the sibling ac1j2me.jad loads (MIDlet: GLoftASCR),
+  boot proceeds through Sound/RecordStore into the live game loop,
+  writes its RMS save, paints ~900 LCD flushes in 90 s (~10 fps)
+  and the state machine answers the left soft key (f.c 0 -> 19) —
+  the post-splash stall is gone; the midlet now sits in its menu
+  waiting for input. Deploy: drop ac1j2me.jad next to ac1j2me.jar
+  on the SD card (optional — the fallbacks alone un-stick GLLib).
+2026-11-24 (2) AC1 GREEN-SCREEN HANG FIXED: <clinit> + lcmp + UTF-8
+(fpj2me.bin 108092 bytes)
+  SYMPTOM: AC1 passed every panic and froze on the GREEN loading
+  screen, last telemetry "entry ok" + class "c" (Gameloft's GLLib core,
+  loaded lazily by the game loop itself). The host rig reproduced it
+  exactly (tests/boot_jar + the real jar + timeout): the frame loop ran
+  but the state machine never left the splash state. THREE bugs, all
+  found by tracing every invoke on the host:
+  (1) <clinit> NEVER RAN (THE HANG). The engine skipped static
+      initializers entirely, so every static kept its default value.
+      AC1's f.<clinit> arms the splash's first-frame flag (f.aa=true)
+      and the double-buffer setup; without it f.O() painted the same
+      empty splash forever while run() repainted 2.3M times per 12 s.
+      FIX: lazy initialization on FIRST ACTIVE USE (JVMS 5.5) — the
+      new/getstatic/putstatic/invokestatic labels, fpj_call_static,
+      and the boot's implicit new all call run_clinit(): done-flag set
+      BEFORE the run (a <clinit> touching its own statics must not
+      re-enter), superclass first (JLS 12.4.1), execution through
+      interp_call so the caller frame survives and blocking natives
+      inside a <clinit> keep pumping, and a throwing <clinit> is
+      logged + swallowed (class stays initialized — the JVM would
+      mark it erroneous; degrading beats a frozen green screen).
+  (2) lcmp OPERANDS INVERTED (the frame limiter). value1 was compared
+      against value2 swapped, so `now - last < 100` waited exactly
+      when it should NOT: the game loop spam-repainted instead of
+      pacing its 10 fps. fcmp/dcmp were already correct; lcmp now
+      matches them (regression test Tst.run5 in the smoke jar).
+  (3) STRING LITERALS STORED RAW UTF-8 BYTES. intern_str/mkstr widened
+      bytes to chars, so "Ä" became TWO chars and GL's glyph lookup
+      indexed the font table past its end EVERY FRAME (AIOOBE, caught,
+      no text ever drawn). FIX: str_from_utf8() decodes modified-UTF-8
+      (JVMS 4.4.7) to UTF-16, malformed bytes degrade to Latin-1;
+      intern_str/mkstr route through it. readUTF already decoded.
+  PLUS natives AC1 needs that were silent no-ops: String.trim /
+      toUpperCase / toLowerCase / compareTo / startsWith / endsWith /
+      substring(I) / indexOf(I) / indexOf(String,I) / getBytes, and
+      DataInputStream.skip(J)J (was a 0-returning no-op). The host
+      rig's clock is now REAL (CLOCK_MONOTONIC + nanosleep) so
+      frame-limited games progress on host — the phone always had a
+      real clock, the old fake frozen one stalled them in the first
+      100 ms wait.
+  RESULT (host rig, real AC1 jar, 40 s): 401 paints at the game's own
+      100 ms frame limit, 3 state transitions, splash -> loading ->
+      TITLE SCREEN rendering text + images, 0 AIOOBE, 0 missing
+      natives beyond the intentional Nokia-Sound no-ops. The IGP URL
+      property probes NPE on missing manifest keys and are caught by
+      the game (same as a real phone without a JAD).
+2026-11-24 AC1 "invokevirtual on null" PANIC FIXED + GLLib hardening
+(native registry now ~190 methods; fpj2me.bin 106448 bytes).
+  THE PANIC: on the phone AC1 red-screened at "invokevirtual on null"
+  (an invoke whose receiver was a stale null from an unmodeled native).
+  Host runs with the real jar could not reproduce the exact phone
+  trigger (memory/keys/time were simulated — all clean), so the fix is
+  both the SYMPTOM and every NULL SOURCE found by audit:
+  (1) REAL EXCEPTIONS (the big one). GLLib wraps every optional-API
+      probe in try/catch, and CLDC jars ship full exception tables.
+      exec_run now PARSES the exception_table (start,end,handler,
+      catch-type per entry, native-endian, indices validated at load)
+      and fpj_throw() + exc_unwind implement JVM semantics: operand
+      stack discarded, exception pushed, pc=handler_pc, typed catch
+      via the (now fully modeled) Exception/Throwable stub super
+      chain, catch-all=0 for finally. invokevirtual/invokeinterface on
+      a null receiver THROWS NullPointerException instead of
+      panicking; so do null getfield/putfield/arraylength/array
+      ops, AIOOBE for array bounds, ClassCastException for checkcast,
+      ArithmeticException for div/rem by zero, NoClassDefFoundError
+      for resolution failures, athrow unwinds for real. Uncaught at a
+      C boundary: fpj2me_boot returns -6 (red "exception in start"
+      + the class name), paint/key callbacks log and survive.
+  (2) NULL SOURCES ELIMINATED: Runtime.getRuntime() (pinned
+      singleton; was a missing-native returning null — the classic
+      `Runtime.getRuntime().freeMemory()` NPE), `ldc class` pushes a
+      REAL Class mirror (was null!), Class.forName() is strict
+      (real .class in jar or a modeled library -> mirror; otherwise a
+      CATCHABLE ClassNotFoundException — the GLLib optional-API
+      probe), Image.createRGBImage/getRGB implemented.
+  (3) Thread.start() NOW WORKS (cooperative, single-threaded): the
+      Runnable's run() is invoked INLINE. GL midlets run their whole
+      game loop on that thread; its Thread.sleep()/serviceRepaints()
+      keep pumping (host: AC1's thread runs its loop at ~35-70 fps).
+      Thread(Runnable) remembers the target; subclass overrides of
+      run() dispatch on the receiver's real class.
+  (4) LIVENESS PUMP IN THE INTERPRETER: AC1's loop busy-polls input
+      and NEVER sleeps (yield-wait on currentTimeMillis). The old
+      pump paths (sleep/serviceRepaints) never fired -> frozen
+      screen. exec_run now polls input + delivers repaints every
+      2^18 instructions (DISPATCH hook; ~25-50 Hz on the 208 MHz
+      ARM926) — paint/key delivery no longer depends on the game's
+      loop style. Re-entrancy guards in deliver/pump.
+  (5) FullCanvas IS-A Canvas: the stub super chain for
+      com/nokia/mid/ui/FullCanvas (and TextEditor) now passes through
+      javax/.../Canvas — repaint()/getWidth()/serviceRepaints() on a
+      FullCanvas subclass previously resolved to the no-op fallback
+      AT THE FIRST STUB (resolve_virtual now walks the WHOLE super
+      chain before degrading to the logged no-op).
+  (6) The six GLLib hardening items: System.getProperty spoof
+      platform=Nokia6300/locale=en-US (+profiles/config/encoding/
+      screen.width/height/jtwi/m3g/wma/hostname, unknown->null);
+      Runtime.freeMemory/totalMemory return REAL arena numbers (both
+      J words), System.gc()/Runtime.gc() run the collector,
+      System.exit acts as notifyDestroyed (menu return);
+      Image.createRGBImage([IIIZ) converts ARGB8888->RGB565+color-key
+      in ONE pass (the Java int[] is GC-able immediately — the 4MB
+      PSRAM memory-lean contract) and Image.getRGB converts back;
+      all 8 TRANS_* re-verified (see conformance notes) + Nokia
+      DirectGraphics.drawImage flip/rotate constants (FLIP_H 0x2000,
+      FLIP_V 0x4000, ROT90/180/270 = 90/180/270) mapped onto the same
+      blitter via DirectUtils.getDirectGraphics; InputStream.read
+      (b,off,len) is exact (len==0 -> 0 before EOF, NPE/IndexOutOfBounds
+      on bad args, full-request-or-EOF on the RAM-backed stream) and
+      skip() advances the offset exactly — plus the FULL data-IO set:
+      DataInputStream (readFully/readByte/Short/Int/Long/UTF/...
+      wraps either stream kind), ByteArrayInputStream, ByteArray+
+      DataOutputStream (GL savegame building); RecordStore.
+      openRecordStore(name,false) on a missing store now THROWS the
+      catchable RecordStoreNotFoundException (create failure throws
+      RecordStoreException), closeRecordStore is per-instance;
+      Integer.parseInt/toString/valueOf (NumberFormatException on
+      junk); canvas pinning fixed (cur_display was unpinned — a GC
+      could sweep it into a dead handle).
+  AC1 STATUS after the fixes: boots with ZERO panics, the game thread
+  runs, repaints flow (~70 fps host). The first REAL screen is
+  Gameloft's IGP splash, which sits black: this particular jar ships
+  no JAD, so the IGP config properties (URL-PT/URL-OPERATOR/
+  URL-TEMPLATE-GAME/IGP-PROMOS, read via getAppProperty) are empty
+  and dataIGP never loads (state stays 18, splash images null).
+  That is app-level GLLib/IGP compatibility work (M2), not a VM bug —
+  the same jar without its JAD misbehaves on real handsets too.
+  Next steps are in the M2 list below.
+  (SUPERSEDED 2026-11-25: with the sibling .jad loader + IGP/URL
+  non-null fallbacks — see the 2026-11-25 entry — GLLib no longer
+  NPE-loops here: the game passes the IGP stage, writes its RMS save
+  and reaches its menu.)
+2026-11-24 AC1 ARRAY-BOUNDS PANIC FIXED (red screen "array index
+out of bounds" after the green loading screen). Reproduced on the
+host with the real AC1 jar (tests/boot_jar.c boots any jar):
+  (1) do_invoke() dispatched natives into an UNINITIALIZED nret
+  slot: no-op/missing natives never write it, so a stale stack word
+  was pushed as the return value. AC1's getClass() returned the
+  Display handle left over in that slot and dispatch "refined"
+  against the wrong class. FIX: nret is zeroed before every native
+  call.
+  (2) getClass()/getResourceAsStream()/InputStream.read() were no-op
+  stubs, so Gameloft's data loader ("\"\".getClass()
+  .getResourceAsStream(name)", the idiom that reads EVERY data file:
+  fonts, levels, IGP) got a null stream and built garbage state
+  (f.bx = -1 -> f.bw[-1] -> the bounds panic). FIX: real
+  implementations — Class mirrors cached per JClass (GC root), jar
+  entry capture into an InputStream object with read()/read([B)
+  /read([BII)/available()/skip()/close(), buffers freed on
+  close() and on suite shutdown. Also added String.equalsIgnoreCase.
+  With these, AC1 boots to "startApp returned; entering pump" and
+  paints frames on the host, inside a 36 KB-stack thread.
+  (3) GC never traced instance fields (only ref arrays): once a
+  collection ran, every object reachable ONLY through a field
+  (f.bw, StringBuffer buffers, Vector elements) was swept mid-use.
+  FIX: iterative mark (explicit 1024-entry worklist, keep-all
+  fallback on overflow — no C recursion on the 36 KB stack) that
+  traces T_OBJECT payload words with the same tolerant handle
+  scan frames already use, plus Class mirrors as roots.
+  (4) RMS: rms/<suite>/ cannot be created (no mkdir in the fpdoom
+  libc) — openRecordStore fell through to null and the game NPE'd
+  at the first getNumRecords. FIX: flat-file fallback
+  (rms_<suite>_<store>.rms) and openRecordStore(name,false) on a
+  missing store now yields an empty store (== what the game's catch
+  block would have produced; this VM has no exception path yet).
+  Also: array-bounds panics now name the method, bytecode offset,
+  index and length ("OOB <m>@<pc> i=<i> len=<n>") instead of the
+  anonymous message the 21-char LCD row truncated into noise.
+2026-11-24 AC1 GREEN-FREEZE FIXED (three stacked causes, all invisible
+on a LIBC_SDIO=3 phone because fpj_panic used to sleep silently with
+the last boot telemetry still on screen — a panic looked EXACTLY like
+a hang):
+  (1) MISSING LIBRARY NATIVES. AC1 froze at "com/nokia/mid/ui",
+  earlier at "java/lang/Object" (AC2: "java/io/ByteArrayInputStream").
+  That white line is the class loaded right before an INVOKE on a
+  method with no registered native (Nokia UI DirectGraphics, library
+  constructors...) -> do_invoke failed -> fpj_panic -> silent freeze.
+  FIX: resolve_virtual now degrades gracefully — a stub-class method
+  with no registry hit is synthesized as a logged NO-OP with a zeroed
+  return (valid 0/false/null), cached on the stub class so the meta
+  arena never grows on hot loops. The log doubles as a natives TODO
+  list; boot continues instead of dying.
+  (2) PANICS ARE NOW VISIBLE. fpj_panic paints a RED banner with the
+  panic message before sleeping — a panic is distinguishable from a
+  hang with no USB log. (Boot failures keep their own red screen.)
+  (3) THE GAMELOFT MAIN LOOP LIVES INSIDE startApp(). GLLib midlets
+  run their whole frame loop there (repaint(); serviceRepaints();
+  Thread.sleep()). fpj2me_pump() only ran AFTER fpj2me_boot() returned
+  — which never happens while startApp blocks — and
+  serviceRepaints() merely flushed the LCD (MIDP: it must BLOCK until
+  the repaint is DELIVERED, i.e. paint() actually runs). The game
+  deadlocked on its first frame with the keypad dead. FIX:
+  serviceRepaints() now delivers paint() synchronously;
+  Thread.sleep()/System.sleep() pump input + repaints in 10 ms slices
+  while sleeping; Display.setCurrent() calls the canvas's showNotify()
+  if present. Re-entrancy (paint/keyPressed dispatched from inside a
+  blocking native while an outer interpreter run is live) is made
+  GC-safe by a new frame-hold stack: interp_call() keeps the outer
+  frame chain marked for the nested call's lifetime.
+  Also hardened: getstatic/putstatic synthesize zero statics for
+  library classes; getfield/putfield on unknown stub fields return
+  0/discard instead of panicking; invokevirtual on a receiver without
+  a clazz pointer (String payloads, arrays) falls back to the static
+  resolution target. Regression coverage: the test midlet is now
+  Gameloft-shaped — startApp BLOCKS in a repaint/serviceRepaints/sleep
+  loop and only returns after 6 delivered paints, asserted per path
+  (serviceRepaints vs pumping sleep); a missing-native call is
+  asserted NOT to panic (60/60).
+2026-11-24 STACK OVERFLOW FIXED (the AC freeze): real Gameloft jars
+(assassin's creed 1/2) froze mid-boot at the green "entry ok" +
+class-name telemetry. ROOT CAUSE: fpdoom gives the app a fixed 36 KB
+stack (sc6531e_fdl.ld EXTRA_SIZE 0x9000); the old class_load recursed
+once per super-chain level and each level's jar_read kept miniz's
+tinfl_decompressor (8376 bytes!) on the C stack -> ~9 KB per
+hierarchy level -> 4 levels = overflow -> SP left the stack region ->
+CPU abort with no red panic = frozen screen. The smoke jar is only
+1-2 levels deep and every host test ran on an 8 MB stack, so nothing
+caught it. FIX: (1) the tinfl state is now one static in BSS
+(single-threaded runtime), (2) class_load is fully ITERATIVE (parse
+down the super chain in a flat loop, link + assign field offsets on
+the way back up) — stack usage no longer depends on hierarchy depth,
+(3) the classfile parser is now total: every read/skip is
+bounds-checked and every constant-pool index validated, so a
+malformed stream fails CLEANLY (red screen, named class) instead of
+walking a wild pointer into an abort. Regression coverage: a
+generated 24-deep-superchain jar (tools/make_deep_jar.py) boots to
+completion inside a host thread with EXACTLY the phone's 36 KB stack
+(tests/run.sh, 56 checks total).
+2026-11-24 black-screen-no-backlight, CLOSED: two causes found.
+(1) fpmenu turns the backlight OFF before launching any app and only
+the app's sys_start() restores it, so "black + backlight off" means the
+image never started. The shipped fpj2me.bin was rebuilt from scratch
+through the real fpdoom two-stage pipeline and is BYTE-IDENTICAL to the
+previous build — the image was never broken; the failure is on the SD
+side (fpmenu's loader loops forever, dark, when the card copy of the
+.bin is truncated / not cleanly ejected — re-copy and verify the byte
+size) or in config.txt (see the $@ rule below; a broken config line
+makes the menu entry silently dead). (2) The Makefile was not
+reproducible with every cross toolchain: Buildroot GCC defaults to
+-fstack-protector-strong (undefined __stack_chk_* under -nostdlib) and
+part1 never got the libgcc soft-float link. Both are fixed in-tree
+(-fno-stack-protector for every TU, -lgcc in BOTH part rules). A red
+"no .jar files" screen now appears when the game folder comes up empty
+(wrong --dir / broken config), instead of a confusing empty menu.
+2026-11 launcher: fpj2me.bin now shows a game-selection menu that lists
+every *.jar in games/fpj2me/, boots the selected jar from its OWN
+manifest (no .jad files needed), and returns to the menu when the
+game exits. RMS stores are per-jar (rms/<jar-name>/). MIDlet exit ->
+notifyDestroyed() no longer hangs: the VM is fully reset and the menu
+comes back. The earlier "steady blue with letterbox bars" report was
+the M1 smoke test SUCCEEDING (Tst paints only after setCurrent, and
+nothing told you boot was done) — every stage now has a distinct
+on-screen state (see "screen colors" below).
+2026-11 on-target fix: first fpmenu launch showed a black screen with
+backlight — root cause was lcd_appinit() leaving display.w2/h2 at 0
+(fpdoom requires the APP to size the framebuffer window; a 0x0 LCDC
+source image scans out nothing). Fixed; blue M0 heartbeat confirmed
+on the it2163 (letterboxed bars are the panel's extra rows — the menu
+footer prints the real w1xh1 so you can confirm the panel geometry).
+2026-11 interpreter fixes (found by the M1 visible smoke test — all
+latent: the old tests only exercised statics): aload_n/istore_n-style
+opcodes consumed a phantom operand AND mis-indexed locals (javac emits
+aload_0 everywhere, no real jar could run); do_invoke dropped `this`
+for zero-arg instance methods; sig_ret_cells read the first ARG instead
+of the return type (void natives pushed garbage); native pointers in
+object slots truncated on 64-bit hosts (now two words, hi=0 on ARM);
+BRANCH BASE BUG — every if_*/goto/goto_w/jsr/tableswitch/lookupswitch
+applied its offset from the address AFTER the instruction instead of
+the OPCODE address (JVM spec), so every branch landed 1-5 bytes off:
+any real jar's control flow would derail immediately. Caught by the
+exit-capable smoke jar (if_icmpne fell into operand bytes -> "invoke:
+unresolved method"); now spec-correct and covered by taken + not-taken
+branch tests.
+What is NOT in yet (M2): Java exceptions (athrow currently panics with
+a message), java threads (cooperative scheduler), the boot.jar java.*
+class library (String is a char-array object today), RecordEnumeration,
+Nokia UI. Threads in Gameloft jars will panic with a clear message —
+that is the next work item, not a mystery crash.
+
+Layout
+------
+  Makefile             fpdoom app-dir Makefile (see integration below)
+  src/platform.h       HAL contract — what fpj2me needs from fpdoom
+  src/fpj_lcd.h        PURE 128x160-portrait LCD plan (host-unit-tested):
+                       undoes fpdoom's rotate XOR, emits the portrait
+                       MADCTL/CASET/RASET values + GRAM offsets, and
+                       fpj_lcd_flush_seq() pins the (7) flush program
+                       (default: LCDC_WAIT -> SUBMIT, no per-frame
+                       registers; opt-in gram_repin full re-pin)
+  src/fpj_key.h        PURE portrait keypad plan (host-unit-tested):
+                       fpj_key_rotate() (clears --rotate's KEYPAD bits
+                       so the D-pad is upright), the shared FPJ_RAWMAP
+                       raw->KP table, fpj_key_xlate() = the full
+                       sys_getkeymap chain replicated from syscomm.c
+  src/fp_platform.c    the ONLY fpdoom-touching implementation (target):
+                       LCM/SPI register replication, portrait switch
+                       (fpj_lcd_apply_portrait, once at boot), the
+                       (7) refresh flow: fpj_lcdc_wait_frame (RAW
+                       end-of-frame poll + 50 ms cap), gram_reset as
+                       an OPT-IN no-op (gram_repin), flush, keys, IO
+  src/target_main.c    app main(): parses the "-- --gram-repin" argv
+                       flag, splash -> menu -> boot -> pump -> menu
+                       (lcd_appinit: the portrait switch hook)
+  src/fp_menu.c/.h     the jar picker: scans the --dir folder for *.jar,
+                       lists, scrolls, auto-repeat, launches (target)
+  src/fp_font.c/.h     8x8 text/fill drawing for menu + status screens
+  src/fpj2me.h         object model (handles), class model, GC, engine
+  src/heap.c           object heap + mark&sweep GC + meta arena + interning
+  src/interp.c         classfile parser + interpreter (202 opcodes, computed
+                       goto) + stub classes for native-only types + boot
+  src/natives.c        THE native registry: java.lang, java.util,
+                       javax.microedition.lcdui/game/rms/media/midlet
+  src/jar.h/.c         JAR/ZIP central-dir reader + tinfl inflate (SD)
+  src/libc_shims.h     minimum libc surface for miniz/stb under -nostdlib
+  src/midp.h           MIDP bridge types, keycodes, TRANS_*, anchors
+  src/midp_image.c     PNG -> RGB565 (stb_image, STBI_ONLY_PNG)
+  src/midp_graphics.c  drawImage/drawRegion(all 8 TRANS)/clip/fill/string
+  src/midp_input.c     keypad -> MIDP keycodes, getGameAction,
+                       GameCanvas.getKeyStates (latched), repeats
+  src/midp_rms.c       RecordStore flat files on SD (log-structured)
+  src/midp_media.c     silent Player/Manager, queued listener events
+  vendor/              miniz 3.0.2 (tinfl), stb_image 2.34,
+                       font8x8.h (generated) — real libs, vendored
+  tools/               fetch_vendor.sh, make_test_jar.py (regenerates
+                       tests/test.jar incl. the hand-assembled Tst.class)
+  tests/               hostcheck.c + boot_jar.c + run.sh: 169 checks,
+                       incl. boots in a 36 KB-stack thread (no hardware)
+
+Integration with your sdboot phone (nothing gets re-flashed)
+------------------------------------------------------------
+sdboot boots fpbin/fpmain.bin from the FAT32 card; fpmenu reads
+fpbin/config.txt and launches app binaries from the card. fpj2me is
+just another app. One-time:
+
+  1. clone fpdoom:      git clone https://github.com/ilyakurdyukov/fpdoom
+  2. copy this dir in:  cp -r fpj2me /path/to/fpdoom/
+  3. build:             cd /path/to/fpdoom/fpj2me
+                        make LIBC_SDIO=3 CHIP=1 TOOLCHAIN=<arm-prefix>
+     (LIBC_SDIO=3 = SD-card file IO, MANDATORY for sdboot apps;
+      CHIP=1 = SC6531E. TOOLCHAIN is the arm-* prefix of your cross
+      gcc — e.g. TOOLCHAIN=arm-buildroot-linux-gnueabi with its bin/
+      on PATH. You get fpj2me.bin.)
+     A prebuilt fpj2me.bin from THIS exact tree (GCC 15 armv5-eabi
+     soft-float, LIBC_SDIO=3 CHIP=1, two-stage fpdoom image verified by
+     disassembly: part2 stub -> part1 reloc -> libgcc soft-float
+     linked) ships next to this README — you can copy it to fpbin/ and
+     test before building. Toolchain note: the VM's float/double
+     opcodes need the ARM soft-float helpers (__aeabi_dadd,
+     __aeabi_fmul, ...); fpdoom links -nostdlib and some toolchains
+     do not pull libgcc in by themselves. THIS Makefile already links
+     libgcc AFTER the objects in its own part2 rule — you need no
+     extra flags. If your link ever reports __aeabi_* undefined, your
+     build is not using this Makefile's rule (stale objects or an old
+     tree copy): make clean and rebuild.
+     Toolchain note 2: the NEWLIB bare-metal toolchains (arm-none-eabi,
+     GCC 16+) default to emulated TLS, and stb_image's thread_local
+     globals then pull libgcc's emutls.o -> undefined malloc/abort.
+     The tree already defines STBI_NO_THREAD_LOCALS in BOTH stb-using
+     TUs (vendor/stb_impl.c and src/midp_image.c) — single-threaded by
+     design, so plain statics are correct. If you re-vendor stb,
+     keep that define.
+  4. SD card (same layout as your other fpdoom games):
+        fpbin/fpj2me.bin             <- the built binary
+        games/fpj2me/*.jar           <- as many jars as you like
+                                       (128x160 builds! menu lists them)
+        games/fpj2me/rms/            <- optional: per-jar RecordStore
+                                       saves. NOT required: with no
+                                       mkdir in the fpdoom libc the
+                                       runtime falls back to flat
+                                       rms_<jar>_<store>.rms files in
+                                       the same folder
+     No .jad files needed: the MIDlet-1 entry class is read from each
+     jar's own META-INF/MANIFEST.MF (the JAD is optional in MIDP).
+  5. add to fpbin/config.txt (same pattern as your other games):
+        |Java games| fpbin/fpj2me.bin $@ --dir games/fpj2me
+     (binaries live in fpbin/, data in games/<name>/ — like retris)
+     ONE fpmenu entry now covers every jar you drop into the folder.
+
+     *** THE $@ RULE (verified against fpmenu's readconf.h) ***
+     The FIRST non-empty, non-comment line of config.txt is NOT a
+     variable definition — it is the argument list fpmenu stores in
+     the $@ variable and prepends to every app it launches:
+        --bright 50 --charge 2
+     Keep the line exactly like that. If your first line reads
+     "$fpj2me = fpbin/fpj2me.bin $@" instead, fpmenu parses that TEXT
+     as $@'s value, $fpj2me never becomes a defined variable, and the
+     menu entry silently stops working (fpmenu looks for a FILE
+     literally named "$fpj2me" and finds nothing). Variables go BELOW
+     the first line. A ready-to-use config.txt ships in sdcard/ of
+     this tree — see sdcard/config.txt.
+
+M1 smoke test (no Gameloft jar needed): the sdcard/ folder in this
+tree is a ready-made games/fpj2me/ — copy its contents to the card
+and launch. VISIBLE result: blue "scanning" flash -> the menu with
+"game" listed -> OK: green "loading" flash -> black screen with a
+GREEN box, "fpj2me M1" + "press a key" text, white 1px border.
+Press any key: box turns RED (keypad -> keyPressed -> repaint -> the
+interpreter re-runs paint()). Press RSOFT (right soft key): the smoke
+midlet calls notifyDestroyed() and the MENU returns — that is the
+same exit path real Gameloft games use. Exit the menu (the <exit>
+entry or RSOFT there) and the phone reboots back to fpmenu (standard
+fpdoom app exit via watchdog).
+
+Everything is read with RELATIVE paths because fpmenu's --dir makes
+fpdoom's startup (entry.c) point the FAT current directory at the
+game folder — exactly how doom1.wad is found. Boot order: sdboot ->
+fpmenu -> fpj2me.bin -> jar menu -> META-INF/MANIFEST.MF -> MIDlet-1
+class -> startApp().
+
+Debugging: build with LIBC_SDIO=0 instead and run under fpdoom's
+libc_server over USB to see fp_dbg() logs (with LIBC_SDIO=3 the USB
+log channel is off; panics still show a red screen).
+
+Troubleshooting: what the screen tells you (one color per stage)
+------------------------------------------------------------------
+  IMPORTANT — the backlight contract: fpmenu switches the backlight
+  OFF the instant it launches any app binary; the ONLY thing that
+  switches it back on is fpj2me's own sys_start(), which now runs
+  BEFORE the first paint of the blue banner. So the color you see
+  (or don't see) tells you exactly how far execution got:
+
+  BLACK + backlight OFF  -> fpj2me.bin never executed a single
+     (nothing at all)      instruction of ours — the backlight never
+                           came back. The image was not loaded or not
+                           started. In order of likelihood:
+                           1. The fpj2me.bin on the card is truncated
+                              or not the file you think: fpmenu's
+                              loader loops FOREVER (black, no
+                              backlight) when the FAT cluster chain
+                              yields fewer bytes than the directory
+                              entry promises. On the PC, compare the
+                              byte size of the card copy with the
+                              built file — they must match EXACTLY —
+                              then recopy, eject the card cleanly
+                              (no cached writes), and reinsert.
+                           2. Wrong path/name: the fpbin/config.txt
+                              line must read
+                              |Java games| fpbin/fpj2me.bin $@ --dir games/fpj2me
+                              and the binary must be at fpbin/fpj2me.bin
+                              (binaries in fpbin/, jars in games/fpj2me/).
+                           3. A build that mislinked (soft-float stubs,
+                              wrong start layout): rebuild with THIS
+                              tree's Makefile (libgcc linked for you)
+                              and re-copy the new file.
+                           4. Card hygiene: FAT32 only (no exFAT), and
+                              a badly fragmented card can break the
+                              cluster chain — copy the files onto a
+                              freshly FAT32-formatted card in one pass.
+                           NOTE: if the phone shows fpmenu again
+                           instead, the app ran and failed BEFORE
+                           sys_init (e.g. --dir not found — that path
+                           is now case- and spelling-exact) and the
+                           watchdog rebooted it: check the config line.
+  BLACK + backlight on  -> fpj2me.bin is running but the LCDC scans
+     out nothing. Fixed in this tree: lcd_appinit() must assign
+     sys_data.display.w2/h2 UNCONDITIONALLY (fpdoom never does).
+     On the it2163 w2=128, h2=160. If you rebuilt from an older
+     scaffold where lcd_appinit only clamped w1/h1, rebuild.
+  BLUE  + "scanning"    -> alive; enumerating the SD folder. Stuck
+     here = SD/FAT problem (rebuild with LIBC_SDIO=0 for USB logs).
+  MENU (black, white     -> everything up to and including FAT works.
+     text, teal bar)        Navigate with UP/DOWN, launch with OK.
+  RED + "no .jar files"  -> the app runs fine but the game folder is
+     + checklist text       empty or wrong (config.txt $@ rule broken,
+                           so --dir never reached us and the scan saw
+                           the SD root). The screen lists what to
+                           check; press a key -> back to fpmenu.
+  GREEN + "loading"     -> the selected jar is being opened, manifest
+     + stage text       parsed, classes loaded, startApp entered.
+                           BOOT TELEMETRY: while booting, the green
+                           screen live-prints a yellow milestone line
+                           (row 9) — heap / open jar / fopen ok / eocd
+                           / cdir / manifest / entry hdr / inflate /
+                           entry ok / class / instance / ctor /
+                           startApp / run — and a white line (row 11)
+                           with the name of each class as it loads.
+                           If the screen freezes, THE LAST VISIBLE
+                           TEXT IS THE DIAGNOSTIC: report it. ("run"
+                           visible but nothing paints = the hang is
+                           in the pump/paint path, not in boot.)
+                           NOTE: Gameloft midlets block INSIDE startApp
+                           (their whole frame loop runs there); the
+                           yellow line may stay at "startApp" while
+                           the game is already painting — paints now
+                           happen through serviceRepaints()/sleep()
+                           during startApp, not only after boot.
+                           STUCK here (no further text, no paint) =
+                           hang inside fpj2me_boot (SD I/O or
+                           classfile) — LIBC_SDIO=0 time.
+  RED + "fpj2me panic"  -> only UNRECOVERABLE states remain (stack/
+     + message             call-depth overflow, OOM while throwing,
+                           invokedynamic). NPE/cast/array-OOB/div0/
+                           athrow/ClassNotFound are CATCHABLE Java
+                           exceptions now — the game's own catch blocks
+                           handle them; uncaught ones during boot give
+                           the "boot failed E:-6 exception in start"
+                           screen instead (row 4 names the class).
+  RED + "boot failed"   -> jar did not start; the screen names the
+     + E-code + name     reason and the jar. E-1 open failed (bad
+                           zip / >2 MB), E-2 no MIDlet-1 in manifest,
+                           E-3 MIDlet class missing, E-4 OOM, E-5 no
+                           startApp method, E-6 an exception escaped
+                           <init>/startApp (row 4 shows the class,
+                           e.g. "uncaught java.lang.Null..."). Press
+                           a key -> back to the menu.
+  Game screen            -> running. Exit via the game's own exit
+                           (notifyDestroyed) -> menu returns.
+  Black bars top/bottom  -> panel is taller than 160: the 128x160
+                           window letterboxes (intended for 128x160
+                           game builds). The menu footer prints the
+                           real panel size so you can confirm.
+  Image wraps toroidally -> the frame's pixel STREAM reached the
+  (text split at one     panel phase-shifted: content shifted right/
+  edge, tail on the      down with the far edge's content wrapped
+  opposite edge, e.g.    around. Fixed in this tree ((6)): the re-pin
+  "MISSION FAILE|D")     is gated on the frame transfer's TX_END word-
+                           count IRQ, so the stranded frame tail can
+                           never clock into the RAMWR stream. If it
+                           EVER reappears after a rebuild, the gate
+                           order regressed — see the fpj_lcd_flush_seq
+                           host units and fpj_spi_retire_frame().
+
+Memory map (PSRAM, within fpdoom's allocation)
+----------------------------------------------
+  fpdoom code+data      ~700 KB
+  fpj2me .text/.rodata  ~220 KB (VM+bridge+tinfl+PNG decoder)
+  fpj_objects           128 KB (32k handles)
+  fpj_heap              1 MiB Java heap (GC arena)
+  fpj_stack              64 KB interpreter frame pool
+  meta arena             512 KB class metadata (bump)
+  fp_screen              40 KB back buffer @128x160
+Total ~2.7 MB of 4 MB — same envelope fpdoom runs Doom in.
+
+MIDP conformance notes (verified against the JSR-118 javadoc)
+------------------------------------------------------------
+  * Sprite.TRANS_* values 0..7 match the spec's constant-values page
+    exactly (TRANS_ROT180=3, TRANS_MIRROR_ROT270=4, TRANS_ROT90=5,
+    TRANS_ROT270=6, TRANS_MIRROR_ROT90=7). Games inline these.
+  * Canvas.getGameAction() returns the OFFICIAL action codes
+    (UP=1, LEFT=2, RIGHT=5, DOWN=6, FIRE=8, GAME_A..D=9..12) — NOT the
+    negative device keycodes (those are only what keyPressed receives).
+  * GameCanvas.getKeyStates() bits are 1 << action code, latched since
+    the previous call, and digits 2/4/6/8/5 count as the nav pad.
+  * Keypad: digits '0'-'9'/'*'/'#' are ASCII; nav = -1..-5, soft
+    keys = -6/-7 (de-facto Nokia/SE values all 2007+ GL builds use).
+  * Raw pad codes (0x04 UP, 0x08 LSOFT, ...) are fpdoom's KEYPAD_ENUM
+    from syscode.h — if a key is dead on your handset, adjust the one
+    table in src/fp_platform.c.
+
+Known limitations (the M2 list)
+-------------------------------
+  * GLLib IGP splash: jars without their JAD (AC1's) lack the IGP
+    config properties, so Gameloft's IGP sits at a black splash
+    (state 18) instead of advancing. Needs JAD property defaults +
+    the dataIGP/GAM unpacking path (the GL packed-image codec is
+    pure Java in the jar; it runs, but its input chain never fires
+    without the IGP config).
+  * Exceptions are single-threaded: a throw unwinds to the nearest
+    handler on the SAME frame chain; catch of interfaces works;
+    finally is a catch-all handler (javac's pattern). No
+    InterruptedException on Thread.sleep, no exception across the
+    cooperative thread boundary (a throw inside run() kills that
+    thread with a log).
+  * Thread.start() is cooperative/inline: no preemption, no second
+    start() while one run() is live (same single loop). Timer/
+    TimerTask are still no-ops (listed as known libs only).
+  * Missing library natives (anything not in the registry) are
+    logged NO-OPS with zeroed returns — boot continues; implement
+    the ones your game actually needs (the "native missing" log
+    lists them).
+  * java/lang/String has no classfile: strings ARE char[] objects;
+    `new String(...)` is not supported (literals + valueOf are).
+    Fixed properly by the M2 boot.jar (real java.* classfiles).
+  * RecordStore.enumerateRecords returns null.
+  * Media is silent by design (no audio HW bring-up).
+
+Testing without hardware
+------------------------
+  tests/run.sh compiles the WHOLE runtime natively against stubbed
+  fp_* primitives and runs 58 checks + 2 boot-stack checks:
+    jar: central-dir scan, stored entries, REAL tinfl inflate
+    blitter: all 8 TRANS_*, transparency, clip/fill/drawString
+    RecordStore: log semantics across reopen
+    PNG: real stb decode to RGB565 at 128x160
+    input: getGameAction/getKeyStates semantics
+    VM: jar manifest -> MIDlet-1 -> class_load -> startApp; interpreter
+        exec (consts/iadd/putstatic/getstatic); native dispatch through
+        stub classes (Math.abs); BRANCHES both taken and not-taken
+        (if_icmpne exit path — guards the spec-correct branch base);
+        notifyDestroyed -> launcher exit flag; FULL RE-BOOT after
+        shutdown (the menu return path); manifest cached for
+        getAppProperty
+    props (MIDP 2.0 chain): sibling .jad overrides MANIFEST.MF;
+        manifest fallback when absent from the .jad; case-insensitive
+        keys; RFC-822 continuation unfolding across a CRLF+LF mix;
+        present-but-empty values; URL-TEMPLATE-GAME/URL-OPERATOR/
+        URL-PT non-null fallbacks; IGP-*/URL-* -> ""; unknown key ->
+        null; jad_load_sibling found/absent; shutdown wipes both
+        buffers (the GLLib catch-NPE stall after the Ubisoft splash)
+    diag: M: wraps the full "Class.method" onto a 6th strip row (no
+        14-char clip) and renders on fp_lcd_flush only — never
+        mid-SD-read; short M: stays a single row; 6th row used only
+        when the wrap needs it
+    sound: Sound.getState()I -> 1 (SOUND_STOPPED, never 0 PLAYING —
+        the 2.1 s/frame splash stall); full Sound + DeviceControl
+        surface registered incl. init([BI)V; exact-signature lookup
+        still misses unknown overloads (no over-stubbing)
+    ac1: setClip REPLACES (two glyph cells both rasterize); black
+        fill is OPAQUE and a black blit REPLACES the target; mutable
+        images start WHITE; fillTriangle rasterizes (and survives a
+        degenerate zero-height call); getRecord(id,buf,off) copies
+        at an offset and returns the length; System.out/.err are
+        real stub objects; Thread.yield is registered (pumps)
+    input: MIDP keycodes keep their sign through the event queue
+        (SOFT1 -6 no longer arrives as 250 — the AC1 soft keys)
+    cache: 2nd execution of a static method goes through the
+        per-class cp_cache (field ops + InvokeSite memo) and returns
+        the identical result; native dispatch + getstatic/putstatic
+        re-run through the cached JField/InvokeSite paths
+    lcd (the portrait scanout fix, fpj_lcd.h): the exact it2163
+        state (fpdoom --rotate 3 landscape 160x128, MADCTL 0xB0)
+        reprogrammed to native portrait MADCTL 0xD0, CASET 0..127,
+        RASET 0..159, w1/h1/w2/h2 = 128x160; rotate-1/rotate-2/
+        native-rotate-0 give the same window; the GC9106 RGB-order
+        bit is preserved; GRAM offsets +2/+1 land in CASET/RASET;
+        mono/--mac and 240x320 panels fall back to letterbox
+        untouched; the plan is stateless (re-pin stable — clean
+        flush state); fp_screen is exactly 40,960 bytes = 128*160*2
+        with a 256-byte row stride; fills land row-major at
+        fp_screen[y*128+x] with exact bounds; a flush leaves the
+        frame intact
+    lcd-gate (the (7) refresh program): DEFAULT SPI and LCM =
+        LCDC_WAIT,SUBMIT with ZERO per-frame register steps (the
+        (4)/(5)/(6) bug shape pinned); stream length == window
+        area == 20480 (pointer wraps to (0,0) with no re-pin);
+        plan-not-applied keeps the wait; mono = SKIP; opt-in
+        gram_repin keeps TX_END-before-commands + RAMWR-last (SPI)
+        and the DBI busy bit (LCM); the flag toggles off->on->off
+        purely; the 544 = 4x128+32 wrap signature; zero-origin
+        window
+    key (the (5) D-pad fix): fpj_key_rotate clears ONLY the keypad
+        bits of sys_data.rotate when portrait applied (0x33 -> 0x03);
+        the uncleared rotate-3 bug demo (UP -> LEFT etc.) and the
+        fixed full chain raw -> num_turn -> KP_* -> MIDP -1..-7;
+        CENTER/soft keys never rotate; digits upright in portrait
+    VM (AC1 regression, Gameloft-shaped): startApp BLOCKS inside a
+        repaint()+serviceRepaints()+Thread.sleep() loop and must get
+        6 paints delivered WHILE BLOCKING — asserted per delivery
+        path (serviceRepaints synchronous delivery AND the pumping
+        sleep), with spin counters proving early exit, not timeout;
+        a missing library native (String.equalsIgnoreCase) asserted
+        to degrade to a zero no-op WITHOUT panicking
+    boxing (the (8) wrapper fix): Integer/Boolean/Long/Byte/Short/
+        Character valueOf() round-trips including NEGATIVES, the
+        valueOf(String) and valueOf(String,radix) overloads, 'new
+        X(v)' constructors, the (J) two-slot marshaling (ldc2_w
+        CONSTANT_Long double-slot rule included), toString() of all
+        six wrappers compared as UTF-16 char[] content (this suite
+        caught the String.valueOf(int) last-digit truncation),
+        Integer.toString(v,radix), Byte.parseByte, equals()
+        cross-instance/cross-type, the Boolean TRUE/FALSE singleton
+        identity, new String(byte[],off,len) handle rebind (the
+        GLLib text path), and StringBuffer append(Z)/append(Object)
+    font: launcher glyph drawing + selection bar
+    GC: garbage reclaimed, pinned survivors, handle invalidation
+  STATUS: 191/191 PASS (189 unit + 36KB-stack boots of the smoke
+  jar and a 24-deep superchain jar).
+    VISIBLE M1 CYCLE (the same classfiles the phone runs): startApp ->
+      Display.setCurrent -> paint() through the interpreter (green box,
+      black clear, drawString, drawRect border — asserted pixel-exact),
+      keyPressed -> repaint (box turns red), RSOFT -> notifyDestroyed
+      -> exit flag.
+
+Milestones
+----------
+  M0  DONE — arena, libc shims, host build green; on-target PNG+blit.
+  M1  DONE — parser, 202-opcode interpreter, GC, native registry,
+              MIDlet bootstrap; HelloWorld-class runs on host.
+  M1.5 DONE — launcher jar menu, manifest boot, per-suite RMS,
+              midlet-exit -> VM reset -> menu return, error screens.
+  M2  NEXT — exceptions, cooperative threads, boot.jar (real
+              java.lang/java.util), RecordEnumeration, first Gameloft
+              menu boot.
+  M3  boot Assassin's Creed (128x160 build) end-to-end.
+  M4  perf: dirty-rect flush, ARM asm blit, GC tuning.
+
+External references
+-------------------
+  fpdoom      https://github.com/ilyakurdyukov/fpdoom   (Unlicense)
+  sdboot      fpdoom/tree/main/sdboot — FAT32 only, LIBC_SDIO=3, CHIP=1
+  miniz       https://github.com/richgel999/miniz  3.0.2 (MIT)
+  stb_image   https://github.com/nothings/stb      2.34 (MIT/PD)
+  JSR-118     docs.oracle.com/javame/config/cldc/ref-impl/midp2.0/jsr118
+  preverify   commercial jars ship preverified already; for your own
+              test MIDlets use Oracle WTK 2.5.2 preverify
+
+License: your call — suggested MIT for fpj2me code; vendor files keep
+their own licenses (miniz MIT, stb MIT/PD, font8x8 PD).

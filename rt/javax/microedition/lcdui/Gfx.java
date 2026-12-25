@@ -1,0 +1,31 @@
+package javax.microedition.lcdui;
+final class Gfx {
+    static native void fillRect(short[] p, int stride, int x0, int y0, int x1, int y1, int c);
+    static native void line(short[] p, int stride, int cx0, int cy0, int cx1, int cy1, int x0, int y0, int x1, int y1, int c, int dotted);
+    static native void tri(short[] p, int stride, int cx0, int cy0, int cx1, int cy1, int x0, int y0, int x1, int y1, int x2, int y2, int c);
+    static native void tri2(short[] p, int stride, int cx0, int cy0, int cx1, int cy1, int x0, int y0, int x1, int y1, int x2, int y2, int c);
+    static native void alpha(int a);
+    static native void poly(short[] p, int stride, int cx0, int cy0, int cx1, int cy1, int[] xs, int xo, int[] ys, int yo, int n, int tx, int ty, int c);
+    static native void arc(short[] p, int stride, int cx0, int cy0, int cx1, int cy1, int x, int y, int w, int h, int st, int ar, int c, int fill);
+    static native void blit(short[] d, int ds, int cx0, int cy0, int cx1, int cy1, short[] s, int ss, byte[] al, int sx, int sy, int sw, int sh, int dx, int dy, int tr);
+    static native void blit565(short[] d, int ds, int cx0, int cy0, int cx1, int cy1, byte[] s, int off, int scan, int x, int y, int w, int h);
+    static native void drawRGB(short[] d, int ds, int cx0, int cy0, int cx1, int cy1, int[] rgb, int off, int scan, int x, int y, int w, int h, int pa);
+    static native void getRGB(short[] p, byte[] al, int stride, int[] out, int off, int scan, int x, int y, int w, int h);
+    static native void text(short[] d, int ds, int cx0, int cy0, int cx1, int cy1, int font, String s, int off, int len, int x, int y, int c);
+    static native int stringWidth(int font, String s, int off, int len);
+    static native int charWidth(int font, int ch);
+    static native int fontInfo(int font, int which);
+    static native int pngInfo(byte[] d, int off, int len, int[] out);
+    static native int pngDecode(byte[] d, int off, int len, short[] pix, byte[] alpha);
+    static native void swapRead(int off, short[] p, byte[] a);
+    static native void swapFrame(int clock);
+    static native int present(short[] pix, int w, int h);
+    static native int pollKey();
+    static native int screenW();
+    static native int screenH();
+    static native int lcdW();
+    static native int lcdH();
+    static native void logErr(String s);
+    static native void diagDispatch(int hasCur);
+    static native void logKey(String cls, int code, int down, int fs, int cmd);
+}

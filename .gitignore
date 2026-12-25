@@ -1,0 +1,9 @@
+build/
+obj_sd/
+*.o
+*.d
+*.elf
+*.map
+*.bin
+*.jar
+*.rms
